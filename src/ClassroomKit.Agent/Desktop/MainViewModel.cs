@@ -381,8 +381,8 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         }));
         RestoreHostsCommand = new RelayCommand(() => RunAsync(async () =>
         {
-            var (ok, msg) = await _rt.Hosts.RestoreAsync(CancellationToken.None);
-            return msg;
+            var (ok, msg, pending) = await _rt.Hosts.RestoreAsync(CancellationToken.None);
+            return pending ? msg + "（已排队，稍后自动完成）" : msg;
         }));
         OpenLogsCommand = new RelayCommand(() => ShellExec.Open(Paths.LogDir));
         OpenRepoCommand = new RelayCommand(() => ShellExec.Open(AboutInfo.RepoUrl(AboutInfo.DefaultRepo)));
@@ -1050,8 +1050,10 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         RebuildHabitRows();
 
         var hint = _rt.Lesson.NameHint(DateTimeOffset.Now);
-        var index = _rt.Lesson.State().Snapshot?.LessonIndex ?? 0;
-        BoardPreview = BoardFileName.Render(_rt.Config.Current.BoardSave.NameTemplate, hint, DateTimeOffset.Now, index);
+        var lessonSnapshot = _rt.Lesson.State().Snapshot;
+        var index = lessonSnapshot?.LessonIndex ?? 0;
+        BoardPreview = BoardFileName.Render(_rt.Config.Current.BoardSave.NameTemplate, hint, DateTimeOffset.Now, index,
+            _rt.Config.Current.BoardSave.IncludeLessonInName, lessonSnapshot?.OrdinalReliable ?? false);
 
         SyncLogs(s.Logs);
     }

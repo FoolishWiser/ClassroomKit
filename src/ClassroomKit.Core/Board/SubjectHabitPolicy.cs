@@ -1,5 +1,6 @@
 namespace ClassroomKit.Core.Board;
 
+using ClassroomKit.Core.Lesson;
 using ClassroomKit.Core.Model;
 
 /// <summary>习惯策略给出的动作。</summary>
@@ -35,23 +36,30 @@ public sealed record HabitDecision(
 /// </summary>
 public static class SubjectHabitPolicy
 {
-    /// <summary>按科目找规则（忽略大小写与首尾空白）。没启用或没配到返回 null。</summary>
+    /// <summary>
+    /// 按科目找规则：去空白、转小写后做包含匹配，取最长的命中键（课表叫「物理实验」也能配上「物理」）。
+    /// 不做反向包含，避免「物理」把「物理实验」的规则抢走。没启用或没配到返回 null。
+    /// </summary>
     public static HabitRule? Resolve(HabitsConfig? cfg, string? subject)
     {
         if (cfg is null) return null;
-        var key = (subject ?? "").Trim();
+        var key = LessonSubjects.Compact(subject);
         if (key.Length == 0) return null;
 
-        HabitRule? loose = null;
+        HabitRule? best = null;
+        var bestLength = 0;
         foreach (var rule in cfg.Rules ?? new List<HabitRule>())
         {
             if (rule is null) continue;
-            var name = (rule.Subject ?? "").Trim();
+            var name = LessonSubjects.Compact(rule.Subject);
             if (name.Length == 0) continue;
-            if (string.Equals(name, key, StringComparison.Ordinal)) return rule;
-            if (loose is null && string.Equals(name, key, StringComparison.OrdinalIgnoreCase)) loose = rule;
+            if (name.Length > bestLength && key.Contains(name, StringComparison.Ordinal))
+            {
+                best = rule;
+                bestLength = name.Length;
+            }
         }
-        return loose;
+        return best;
     }
 
     /// <summary>该软件在当前情境里是否正在被使用。</summary>

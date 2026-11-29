@@ -191,8 +191,9 @@ public sealed class LessonBridge : IDisposable
             // 必须按 TimeLayout.Layouts 里的全部「上课」时间点编号：ClassIsland 的 GetClassIndex()
             // 也是这么数的，包含被禁用的节次。只看 ValidTimeLayoutItems 会在禁用某一节后把
             // 后面的节次整体往前挪，文件名里的「第几节」就和学校作息对不上。
-            var items = ReadLayoutItems(plan);
-            if (items is null) return fallbackResult;
+            var (items, fromLayouts) = ReadLayoutItems(plan);
+            // 只有 TimeLayout.Layouts 能按真实节次连续编号；退回 ValidTimeLayoutItems 时宁可写 0。
+            if (items is null || !fromLayouts) return fallbackResult;
 
             var classes = new List<(int Ordinal, TimeSpan Start, TimeSpan End)>();
             foreach (var item in items)
@@ -265,7 +266,8 @@ public sealed class LessonBridge : IDisposable
     }
 
     /// <summary>优先读 TimeLayout.Layouts（全部时间点），读不到再退回 ValidTimeLayoutItems。</summary>
-    private static System.Collections.IEnumerable? ReadLayoutItems(object? plan)
+    /// <remarks>第二个返回值表示来源；只有 Layouts 的编号包含被禁用节次，可以当真实节次用。</remarks>
+    private static (System.Collections.IEnumerable? Items, bool FromLayouts) ReadLayoutItems(object? plan)
     {
         try
         {
@@ -273,12 +275,13 @@ public sealed class LessonBridge : IDisposable
             var layouts = layout?.GetType().GetProperty("Layouts", BindingFlags.Public | BindingFlags.Instance)?.GetValue(layout) as System.Collections.IEnumerable;
             if (layouts is not null)
             {
-                foreach (var _ in layouts) return layouts;
+                foreach (var _ in layouts) return (layouts, true);
             }
         }
         catch { /* 反射失败就用有效时间点 */ }
 
-        return plan?.GetType().GetProperty("ValidTimeLayoutItems", BindingFlags.Public | BindingFlags.Instance)?.GetValue(plan) as System.Collections.IEnumerable;
+        var valid = plan?.GetType().GetProperty("ValidTimeLayoutItems", BindingFlags.Public | BindingFlags.Instance)?.GetValue(plan) as System.Collections.IEnumerable;
+        return (valid, false);
     }
 
     private static bool IsClassItem(object item)

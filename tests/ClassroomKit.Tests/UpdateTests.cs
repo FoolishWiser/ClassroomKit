@@ -106,6 +106,31 @@ internal static class UpdateTests
             Eq("ClassroomKit-0.2.2-win-x64.zip", ReleaseFeed.PickInstaller(release)?.Name, "应退回 zip");
         });
 
+        await Run("官方 Release 摘要核对：版本/资产名/sha256 三者一致才通过", () =>
+        {
+            const string hash = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+            var release = new GitHubRelease
+            {
+                Tag = "v1.1.2",
+                Assets = new[]
+                {
+                    new ReleaseAsset { Name = "ClassroomKit-1.1.2-x64.msi", Digest = "sha256:" + hash }
+                }
+            };
+            True(ReleaseVerifier.TryMatch(release, "1.1.2", "ClassroomKit-1.1.2-x64.msi", hash, out _),
+                "三者一致应通过");
+            False(ReleaseVerifier.TryMatch(release, "1.1.3", "ClassroomKit-1.1.2-x64.msi", hash, out var v), "版本不一致");
+            Contains(v, "版本", "应说明版本不一致");
+            False(ReleaseVerifier.TryMatch(release, "1.1.2", "ClassroomKit-1.1.2-x64.msi",
+                new string('f', 64), out var h), "摘要不一致");
+            Contains(h, "sha256", "应说明摘要不一致");
+            False(ReleaseVerifier.TryMatch(release, "1.1.2", "other.msi", hash, out var n), "资产名不一致");
+            Contains(n, "资产", "应说明资产不存在");
+            False(ReleaseVerifier.TryMatch(release with { Assets = new[] { new ReleaseAsset { Name = "ClassroomKit-1.1.2-x64.msi" } } },
+                "1.1.2", "ClassroomKit-1.1.2-x64.msi", hash, out var d), "没有官方摘要");
+            Contains(d, "摘要", "应说明缺少摘要");
+        });
+
         await Run("解析 /releases 列表：跳过 draft 与预发布，取最高版本", () =>
         {
             var release = ReleaseFeed.ParseList(SampleList);

@@ -133,6 +133,7 @@ public sealed class TrayController : IDisposable
 
             var tooltip = $"{cfg.Ssid}｜在线 {clients}/{cfg.TargetClients} 台｜{stateText}";
             if (snap.UplinkName is { Length: > 0 }) tooltip += $"｜上行：{snap.UplinkName}";
+            if (guard.HealthWarning is { Length: > 0 }) tooltip += $"｜注意：{guard.HealthWarning}";
 
             var badge = clients > 0 ? clients.ToString() : null;
             if (tooltip != _lastTooltip || _current is null)
@@ -162,6 +163,8 @@ public sealed class TrayController : IDisposable
     {
         if (!cfg.Enabled) return (Grey, "已暂停");
         if (snap.Capability == Capability.Disabled) return (Red, "硬件不支持热点");
+        if (guard.HealthWarning is { Length: > 0 } warning) return (Amber, warning);
+        if (guard.State == GuardState.Failed && guard.LastError is { Length: > 0 } error) return (Red, "异常：" + error);
 
         return guard.State switch
         {

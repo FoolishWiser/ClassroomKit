@@ -1,4 +1,23 @@
-# ClassroomKit 1.1.1
+# ClassroomKit 1.1.2
+
+1.1.2 是 1.1.1 的复核补丁版，逐条修掉复核报告里的 17 项：4 项部分修复、1 项未修复、3 项本版新问题、9 项更早遗留。只发 MSI 与 `.cipx`，schema 仍为 10。
+
+- **后台安装不再只信请求里的摘要**：普通用户仍能写 `update\` 下载目录，所以 SYSTEM 在复制到 staging 前会自己查 GitHub Release，核对版本、资产名与官方 `sha256`；仓库地址写死在程序里，改配置里的 `update.repo` 骗不过它。三者都对上才安装，网络/限流失败直接拒绝并提示手动下载，不回退到「只比请求摘要」。这不是 Authenticode 签名链，但换包、改请求或伪造摘要都过不了。
+- **清屏不再把屏幕像素当板书内容**：优先用 `PrintWindow(PW_RENDERFULLCONTENT)` 取窗口自身指纹；取不到时才退回屏幕截图，且前后都要求窗口在前台、未被遮挡，否则明确报「未清屏」，不把通知/输入法/悬停提示当成画面已变化。
+- **放学自动保存不再被心跳推走**：`after` 的 key 去掉 `snapshot.At`，改用日期 + 上一节节次/科目 + `currentEndAt`（没有则 `currentStartAt`）；课间兜底 key 也改用 `currentStartAt`。每分钟心跳不再重置 5 分钟倒计时。
+- **读不到在线设备数不再当 0 台**：TetheringService 内层读取失败改为抛错，`clientsKnown=false`，升级会推迟到能拿到准确列表；面板显示「未知」而不是零设备。
+- **节次不可信时不写第几节**：只有 ClassIsland `Layouts` 路径才按顺序编号；退回 `ValidTimeLayoutItems` 时直接用真实节次或 0（`ordinalReliable=false`）。文件名与提示消费这个标记；模板必须显式写 `{节次}`，不会自动补。
+- **诊断包补更多写法**：除 IPv6、无分隔 MAC、机器名/用户名/SSID/网卡名/设备名外，加入 `Dns.GetHostName()` 与 `COMPUTERNAME` / `USERNAME` / `USERDOMAIN` / `USERDNSDOMAIN`；少于 3 个字符的短值不单独替换，名单外的新写法仍可能漏，发送前建议人工看一眼。
+- **接口语义更诚实**：`conflict-snooze` 必须显式带 `snooze=1`（或 `clear=1`），两个都不带返回 400，不再默认静默一整天；`fix-peers` 在非管理员进程里改为请求 UAC 后立即返回「已请求管理员授权」，不再直接报必失败；`hosts-restore` 返回 `pending`，排队时说「已交给护航任务，稍后还原」，不宣布已还原。
+- **热点与托盘**：读不到「无设备 5 分钟自动关热点」开关时记一次警告并暴露 `NoConnectionsTimeoutKnown=false`，不假装可控；托盘把 `HealthWarning` 显示成黄灯并写进 tooltip，Failed+LastError 才红灯。
+- **科目习惯与维词**：习惯匹配改成去空格/忽略大小写的包含匹配，多命中取最长科目名，课表「物理实验」能配上习惯「物理」；维词尾词留空时只领首词所在单元的第一个词，不再扫到全书最后一次出现。
+- **卸载脚本更完整**：`uninstall.ps1` 同时删 `ClassroomKit-Agent` 与 `ClassroomKit-Service` 两个任务、停并删 `ClassroomKit-Service` 服务，任一步失败都列出并以非零退出，不再无条件打印「卸载完成」。
+- 其它：卸载注释不再说「2 秒后 taskkill」；`verify.ps1` 的安装路径改为正确的两层 `Join-Path`。
+- 测试 233 项全部通过。
+
+## 历史：1.1.1
+
+<!-- 1.1.1 原标题：# ClassroomKit 1.1.1 -->
 
 1.1.1 是补丁版，逐条修掉 1.1.0 中高影响清单里的 64 项，重点是不再闪退、不再卡住、不再误报成功。
 

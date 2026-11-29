@@ -57,6 +57,7 @@ public sealed class HotspotGuard
     private bool _capWarned;
     private bool _clientsWarned;
     private bool _timeoutWarned;
+    private bool _timeoutUnknownWarned;
     private OperationalState _lastState = OperationalState.Unknown;
 
     private DateTimeOffset? _onSince;
@@ -102,6 +103,8 @@ public sealed class HotspotGuard
     public IReadOnlyList<TetherClient> Clients { get; private set; } = Array.Empty<TetherClient>();
     /// <summary>客户端列表这次是否读成功；读失败时保留上一次的列表，不能用空表冒充「零客户端」。</summary>
     public bool ClientsKnown { get; private set; } = true;
+    /// <summary>系统「无设备 5 分钟自动关热点」开关是否读到了；读不到时不能假装已控制住。</summary>
+    public bool NoConnectionsTimeoutKnown { get; private set; } = true;
     /// <summary>最近一次读取客户端失败的原因。</summary>
     public string? LastClientsError { get; private set; }
 
@@ -165,6 +168,7 @@ public sealed class HotspotGuard
         LastSnapshot = snap;
         LastError = snap.Error;
 
+        NoConnectionsTimeoutKnown = snap.NoConnectionsTimeoutEnabled is not null;
         if (snap.NoConnectionsTimeoutEnabled == true)
         {
             var ok = await _tethering.EnsureNoConnectionsTimeoutDisabledAsync(ct);
@@ -175,9 +179,16 @@ public sealed class HotspotGuard
                 else _log.Warn("无法关闭“无设备 5 分钟自动关热点”，热点可能自己消失");
             }
         }
-        else
+        else if (snap.NoConnectionsTimeoutEnabled == false)
         {
             _timeoutWarned = false;
+            _timeoutUnknownWarned = false;
+        }
+        else if (!_timeoutUnknownWarned)
+        {
+            // 读不到开关时不能假装已经控制住：Windows 仍可能在 5 分钟后自己关掉热点。
+            _timeoutUnknownWarned = true;
+            _log.Warn("无法确认“无设备 5 分钟自动关热点”设置，热点可能被系统自己关掉");
         }
 
         CheckCapacity(snap, cfg);

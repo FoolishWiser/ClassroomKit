@@ -127,8 +127,9 @@ public sealed class TetheringService : ITethering
         }
         catch (Exception ex)
         {
+            // 不能返回空表：调用方会把「读不到」当成「教室里一台设备都没有」，升级逻辑会误判。
             LastError = ex.Message;
-            return Array.Empty<TetherClient>();
+            throw new InvalidOperationException("读取在线设备失败：" + ex.Message, ex);
         }
     }, ct);
 

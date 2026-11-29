@@ -26,7 +26,7 @@ internal static class Program
                 "--off" or "--stop" => Commands.SetPolicy(false),
                 "--status" => Commands.Status(),
                 "--probe" => Commands.ProbeCli(),
-                "--fix-peers" => Commands.FixPeersCli(),
+                "--fix-peers" => Commands.FixPeersCli(args),
                 "--restart-wifi" => Commands.RestartWifiCli(),
                 "--install-task" => Commands.InstallTask(),
                 "--panel" => Commands.Panel(),

@@ -3,6 +3,7 @@ using System.Net.Sockets;
 using System.Text;
 using System.Text.Json;
 using ClassroomKit.Core.Api;
+using ClassroomKit.Core.Board;
 using ClassroomKit.Core.Client;
 using ClassroomKit.Core.Config;
 using ClassroomKit.Core.Hotspot;
@@ -755,6 +756,36 @@ internal static class Program
                 var bad = await http.SendAsync(badReq);
                 Eq(400, (int)bad.StatusCode, "未知动作状态码");
                 Contains(await bad.Content.ReadAsStringAsync(), "unknown action", "未知动作提示");
+            }
+
+            using (var snoozeMissing = new HttpRequestMessage(HttpMethod.Post, "/api/action"))
+            {
+                snoozeMissing.Content = new StringContent("action=conflict-snooze", Encoding.UTF8, "application/x-www-form-urlencoded");
+                var reply = await http.SendAsync(snoozeMissing);
+                Eq(400, (int)reply.StatusCode, "conflict-snooze 不传 snooze/clear 应 400");
+            }
+
+            using (var snoozeOff = new HttpRequestMessage(HttpMethod.Post, "/api/action"))
+            {
+                snoozeOff.Content = new StringContent("action=conflict-snooze&snooze=0", Encoding.UTF8, "application/x-www-form-urlencoded");
+                var reply = await http.SendAsync(snoozeOff);
+                Eq(400, (int)reply.StatusCode, "conflict-snooze 只传 snooze=0 应 400，不明确就别动");
+            }
+
+            using (var snoozeReq = new HttpRequestMessage(HttpMethod.Post, "/api/action"))
+            {
+                snoozeReq.Content = new StringContent("action=conflict-snooze&snooze=1", Encoding.UTF8, "application/x-www-form-urlencoded");
+                var reply = await http.SendAsync(snoozeReq);
+                Eq(200, (int)reply.StatusCode, "显式 snooze=1 应成功");
+                True(ConflictSnooze.IsActive(store.Current.Conflict.SnoozeDate, DateTimeOffset.Now), "显式请求才静默当天");
+            }
+
+            using (var clearReq = new HttpRequestMessage(HttpMethod.Post, "/api/action"))
+            {
+                clearReq.Content = new StringContent("action=conflict-snooze&clear=1", Encoding.UTF8, "application/x-www-form-urlencoded");
+                var reply = await http.SendAsync(clearReq);
+                Eq(200, (int)reply.StatusCode, "显式 clear=1 应成功");
+                Eq("", store.Current.Conflict.SnoozeDate, "clear 应恢复提醒");
             }
 
             using (var setReq = new HttpRequestMessage(HttpMethod.Post, "/api/settings"))

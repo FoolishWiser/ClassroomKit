@@ -1,6 +1,7 @@
 using ClassroomKit.Agent.Hosts;
 using ClassroomKit.Agent.Shell;
 using ClassroomKit.Agent.Update;
+using ClassroomKit.Core.About;
 using ClassroomKit.Core.Logging;
 using ClassroomKit.Core.Update;
 
@@ -119,6 +120,23 @@ public static class ServiceTick
             Reject(log, request, "安装请求没有有效 sha256 摘要，拒绝执行");
             return;
         }
+
+        // 请求文件所在目录普通用户可写，摘要也可能是伪造的：SYSTEM 必须独立向 GitHub 核对
+        // 版本、资产名和官方 digest，三者都一致才允许继续。
+        // 仓库地址必须用编译进程序的官方地址，不能读配置：配置目录普通用户可写，
+        // 只要把 update.repo 改成自己的仓库，就能让自己的包通过“官方摘要”校验。
+        var (release, lookupError) = ReleaseLookup.Find(AboutInfo.DefaultRepo, requested);
+        if (release is null)
+        {
+            Reject(log, request, $"无法从 GitHub 确认 {requested} 的官方安装包（{lookupError}）；请手动下载安装");
+            return;
+        }
+        if (!ReleaseVerifier.TryMatch(release, requested, request.AssetName, expected, out var verifyMessage))
+        {
+            Reject(log, request, verifyMessage + "，拒绝执行");
+            return;
+        }
+        log.Info("官方发布校验通过：" + verifyMessage);
 
         if (!File.Exists(full))
         {

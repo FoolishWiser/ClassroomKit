@@ -146,6 +146,14 @@ internal static class HabitTests
             Eq<HabitRule?>(null, SubjectHabitPolicy.Resolve(cfg, ""), "空科目不匹配");
         });
 
+        await Run("课表科目包含习惯科目也能配上，多命中取最长", () =>
+        {
+            Eq("物理", SubjectHabitPolicy.Resolve(Enabled(Rule("物理", "wps", false)), "物理实验")?.Subject,
+                "物理实验应命中物理");
+            var cfg = Enabled(Rule("物理", "wps", false), Rule("物理实验", "wps", false));
+            Eq("物理实验", SubjectHabitPolicy.Resolve(cfg, "物理实验课")?.Subject, "更长的键优先");
+        });
+
         await Run("WPS 编辑窗也算在用 WPS（不必等到放映）", () =>
         {
             var s = new BoardSituation { WpsEditor = true };

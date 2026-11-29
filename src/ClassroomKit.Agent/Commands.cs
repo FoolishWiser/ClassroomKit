@@ -251,7 +251,9 @@ ClassroomKit.Agent {Version}
             var now = DateTimeOffset.Now;
             var snapshot = lesson.State().Snapshot;
             var baseName = BoardFileName.Render(cfg.NameTemplate, lesson.NameHint(now), now,
-                snapshot?.LessonIndex ?? 0, cfg.IncludeLessonInName);
+                snapshot?.LessonIndex ?? 0, cfg.IncludeLessonInName, snapshot?.OrdinalReliable ?? false);
+            if (cfg.IncludeLessonInName && !BoardFileName.HasPeriodPlaceholder(cfg.NameTemplate))
+                log.Warn("文件名模板里没有 {节次}，开启「文件名里带上第几节」也不会出现节次；请在模板里显式写 {节次}");
             var rename = BoardFileName.ApplyTo(files, baseName);
             files = rename.Files.ToList();
             renameFailed = rename.Failed;
@@ -684,11 +686,34 @@ ClassroomKit.Agent {Version}
         return started ? 0 : 1;
     }
 
-    public static int FixPeersCli()
+    public static int FixPeersCli(string[] args)
     {
-        var (ok, message) = FixPeersCore(null);
+        var force = args.Any(a => a.Equals("--force", StringComparison.OrdinalIgnoreCase));
+        var connected = 0;
+        for (var i = 0; i < args.Length - 1; i++)
+        {
+            if (args[i].Equals("--connected", StringComparison.OrdinalIgnoreCase) &&
+                int.TryParse(args[i + 1], out var parsed)) connected = parsed;
+        }
+        var (ok, message) = FixPeersCore(null, force: force, connectedClients: connected);
         Console.WriteLine(message);
         return ok ? 0 : 1;
+    }
+
+    /// <summary>
+    /// HTTP API 用的入口：已提权就直接执行；没提权就请求一次 UAC 后立即返回，绝不等待。
+    /// 返回 true 只表示「已请求授权」，不代表上限已经改好。
+    /// </summary>
+    public static (bool Ok, string Message) RequestFixPeers(AppLog? log, bool force, int connectedClients)
+    {
+        if (AdminElevation.IsElevated())
+            return FixPeersCore(log, allowPrompt: false, force: force, connectedClients: connectedClients);
+
+        var arguments = "--fix-peers" + (force ? " --force" : "") + $" --connected {connectedClients}";
+        var (started, message) = AdminElevation.RunElevatedDetached(arguments);
+        if (started) log?.Info("已请求管理员授权以修改设备数上限，等待桌面确认");
+        else log?.Warn("请求设备数上限授权失败：" + message);
+        return (started, message);
     }
 
     /// <summary>
@@ -768,8 +793,12 @@ ClassroomKit.Agent {Version}
 
     public static int HostsRestoreCli()
     {
-        var (ok, message) = RunHosts((h, ct) => h.RestoreAsync(ct));
-        Console.WriteLine(message);
+        var store = new ConfigStore(Paths.ConfigPath);
+        var log = new AppLog(Paths.LogDir);
+        var hosts = new Hosts.HostsService(log, () => store.Current);
+        using var cts = new CancellationTokenSource(TimeSpan.FromMinutes(3));
+        var (ok, message, pending) = hosts.RestoreAsync(cts.Token).GetAwaiter().GetResult();
+        Console.WriteLine(pending ? message + "（还原请求已排队，尚未完成）" : message);
         return ok ? 0 : 1;
     }
 

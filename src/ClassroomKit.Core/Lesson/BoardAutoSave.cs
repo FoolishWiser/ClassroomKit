@@ -109,7 +109,10 @@ public sealed class BoardAutoSaveTracker
             if (snapshot.State is not (LessonStates.Breaking or LessonStates.AfterSchool))
                 return ResetLocked(now, "");
 
-            var breakAt = snapshot.At;
+            // 放学后的 5 分钟倒计时必须锚在上一节结束时刻；用 snapshot.At 会被每 60 秒一次的心跳推走。
+            var breakAt = snapshot.State == LessonStates.AfterSchool
+                ? snapshot.CurrentEndAt ?? snapshot.CurrentStartAt ?? snapshot.At
+                : snapshot.At;
             if (breakAt == default || Math.Abs((now - breakAt).TotalMinutes) > SnapshotToleranceMinutes)
                 breakAt = now;
 

@@ -52,6 +52,16 @@ internal static class LessonTests
             Eq("板书_2026-11-14_10-05", BoardFileName.Render("{科目}_{日期}_{时间}", "  ", at));
         });
 
+        Run("节次不可信时不写第几节，也不自动补 {节次}", () =>
+        {
+            var at = new DateTimeOffset(2026, 11, 14, 10, 5, 0, TimeSpan.FromHours(8));
+            Eq("数学_2026-11-14_10-05",
+                BoardFileName.Render("{科目}_{节次}_{日期}_{时间}", "数学", at, 3, true, false));
+            True(BoardFileName.HasPeriodPlaceholder(BoardFileName.DefaultTemplate), "默认模板有 {节次}");
+            False(BoardFileName.HasPeriodPlaceholder("{科目}_{日期}"), "没写 {节次} 就是没有");
+            True(BoardFileName.HasPeriodPlaceholder("  "), "空模板会退回默认模板");
+        });
+
         Run("文件名里的非法字符被替换", () =>
         {
             Eq("数学_分析_练习", BoardFileName.Sanitize("数学/分析:练习"));
@@ -121,7 +131,14 @@ internal static class LessonTests
             var d = ledger.Evaluate(Now, new LessonConfig());
             True(d.Show, "放学后应该提醒保存最后一节的板书");
             Eq("数学", d.Subject);
-            Eq("after|2026-11-14|0|数学|10:00", d.Key);
+            Eq("after|2026-11-14|0|数学|na", d.Key, "没有上一节结束时刻时不能拿心跳时刻当锚点");
+        });
+
+        Run("放学 key 不随心跳时刻变化", () =>
+        {
+            var a = Snapshot(state: LessonStates.AfterSchool, next: null, previous: "数学");
+            var b = Snapshot(state: LessonStates.AfterSchool, next: null, previous: "数学", staleSeconds: 60);
+            Eq(LessonLedger.KeyOf(a), LessonLedger.KeyOf(b), "60 秒心跳不能改变放学 key");
         });
 
         Run("连堂课间不保存，等这门课最后一段下课再存", () =>

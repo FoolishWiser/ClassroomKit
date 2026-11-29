@@ -234,24 +234,59 @@ public static class Input
             {
                 g.CopyFromScreen(x, y, 0, 0, new Size(width, height));
             }
-
-            var cells = new double[grid * grid];
-            for (var gy = 0; gy < grid; gy++)
-            {
-                var py = Math.Min(height - 1, gy * height / grid);
-                for (var gx = 0; gx < grid; gx++)
-                {
-                    var px = Math.Min(width - 1, gx * width / grid);
-                    var c = bmp.GetPixel(px, py);
-                    cells[gy * grid + gx] = (0.299 * c.R + 0.587 * c.G + 0.114 * c.B) / 255.0;
-                }
-            }
-            return cells;
+            return Sample(bmp, grid);
         }
         catch
         {
             return null;
         }
+    }
+
+    /// <summary>
+    /// 取窗口自身内容的指纹（PrintWindow + PW_RENDERFULLCONTENT），不受其它置顶窗口遮挡影响。
+    /// 失败时返回 null，由调用方决定是否退回屏幕截图，不能把遮挡当成“画面已变”。
+    /// </summary>
+    public static double[]? WindowFingerprint(IntPtr hwnd, int grid = 32)
+    {
+        if (hwnd == IntPtr.Zero || grid <= 0) return null;
+        try
+        {
+            if (!Native.GetWindowRect(hwnd, out var rect)) return null;
+            var width = Math.Max(1, rect.Width);
+            var height = Math.Max(1, rect.Height);
+            using var bmp = new Bitmap(width, height, PixelFormat.Format32bppArgb);
+            using var g = Graphics.FromImage(bmp);
+            var hdc = g.GetHdc();
+            try
+            {
+                if (!Native.PrintWindow(hwnd, hdc, Native.PwRenderFullContent)) return null;
+            }
+            finally
+            {
+                g.ReleaseHdc(hdc);
+            }
+            return Sample(bmp, grid);
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    private static double[] Sample(Bitmap bmp, int grid)
+    {
+        var cells = new double[grid * grid];
+        for (var gy = 0; gy < grid; gy++)
+        {
+            var py = Math.Min(bmp.Height - 1, gy * bmp.Height / grid);
+            for (var gx = 0; gx < grid; gx++)
+            {
+                var px = Math.Min(bmp.Width - 1, gx * bmp.Width / grid);
+                var c = bmp.GetPixel(px, py);
+                cells[gy * grid + gx] = (0.299 * c.R + 0.587 * c.G + 0.114 * c.B) / 255.0;
+            }
+        }
+        return cells;
     }
 
     /// <summary>两枚指纹的平均逐格亮度差（0–1）。</summary>

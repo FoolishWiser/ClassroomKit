@@ -33,7 +33,7 @@ public static class SelfUninstaller
     /// <summary>启动卸载，然后调用方应尽快退出进程。返回给面板/命令行的说明文字。</summary>
     public static (bool Ok, string Message) Start(bool keepData, Action<string>? log = null)
     {
-        // 卸载脚本 2 秒后就会 taskkill：正在保存板书时必须先等完，否则会留下写了一半的文件和按住的按键。
+        // 卸载由 --finish-uninstall/--finish-uninstall-green 收尾；脚本只等父进程退出并停其它会话实例，不再 taskkill。正在保存板书时必须先等完，否则会留下写了一半的文件和按住的按键。
         var until = DateTime.UtcNow.AddSeconds(60);
         while (ClassroomKit.Agent.Board.ClassInBoardSaver.IsSaving && DateTime.UtcNow < until)
         {

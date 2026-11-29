@@ -39,6 +39,11 @@ public static class Diagnostics
         else
             Add("hotspot", "热点", "ok", $"{snap.OperationalState}｜SSID {SupportBundle.MaskName(config.Hotspot.Ssid)}｜在线 {snap.ClientCount}/{config.Hotspot.TargetClients}");
 
+        if (config.Hotspot.Enabled && snap.NoConnectionsTimeoutEnabled is null)
+            Add("hotspot-autooff", "系统自动关热点", "warn",
+                "读不到「无设备 5 分钟自动关热点」设置，无法确认系统会不会自己关热点",
+                "在系统设置里确认移动热点没有被设成自动关闭");
+
         // 上行
         Add("uplink", "上行网卡", snap.UplinkAvailable ? "ok" : "fail",
             snap.UplinkAvailable

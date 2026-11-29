@@ -191,14 +191,16 @@
     var fromN = norm(from);
     if (!fromN) return { ok: false, code: 'NO_FIRST_WORD', log: LOG };
     // 尾词留空表示「只领第一个词」，不能拿空串去匹配。
-    var toN = norm(to) || fromN;
+    var toN = norm(to);
+    var singleOnly = !toN;
+    if (!toN) toN = fromN;
     var flat = [], a = -1, b = -1;
     for (var i = 0; i < scan.length; i++) {
       for (var j = 0; j < scan[i].words.length; j++) {
         var idx = flat.length;
         flat.push({ u: scan[i], w: scan[i].words[j] });
         if (a < 0 && norm(scan[i].words[j]) === fromN) a = idx;
-        if (norm(scan[i].words[j]) === toN) b = idx;
+        if (norm(scan[i].words[j]) === toN) b = singleOnly ? a : idx;
       }
     }
     var summary = scan.map(function (x) { return { name: x.unitName, count: x.words.length, first: x.words[0] || '', last: x.words[x.words.length - 1] || '' }; });

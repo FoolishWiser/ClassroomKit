@@ -153,13 +153,17 @@ public sealed class HostsService
             return (true, $"已写入 {entries.Count} 条记录（全天生效），GitHub 已连通");
         }
 
-        await RestoreAsync(ct).ConfigureAwait(false);
-        _lastError = "写入后仍连不上 GitHub，已自动还原 hosts";
+        var (restored, restoreMessage, restorePending) = await RestoreAsync(ct).ConfigureAwait(false);
+        _lastError = restorePending
+            ? "写入后仍连不上 GitHub，已交给护航任务稍后还原 hosts"
+            : restored
+                ? "写入后仍连不上 GitHub，已自动还原 hosts"
+                : "写入后仍连不上 GitHub，还原 hosts 也失败了：" + restoreMessage;
         _log.Warn(_lastError);
         return (false, _lastError);
     }
 
-    public async Task<(bool Ok, string Message)> RestoreAsync(CancellationToken ct)
+    public async Task<(bool Ok, string Message, bool Pending)> RestoreAsync(CancellationToken ct)
     {
         bool ok;
         string message;
@@ -176,7 +180,7 @@ public sealed class HostsService
                 // 护航任务每 5 分钟才醒一次，请求已经躺在信箱里了：别把它当成失败
                 _lastMessage = viaService.Message;
                 _log.Info($"hosts 还原请求已交给护航任务：{viaService.Message}");
-                return (true, viaService.Message);
+                return (true, viaService.Message, true);
             }
             (ok, message) = (viaService.Ok, viaService.Message);
         }
@@ -192,7 +196,7 @@ public sealed class HostsService
         {
             _lastError = message;
         }
-        return (ok, message);
+        return (ok, message, false);
     }
 
     private async Task<(bool Ok, string Message, bool Pending)> RestoreViaServiceAsync(CancellationToken ct)

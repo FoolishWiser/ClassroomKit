@@ -100,14 +100,16 @@ public sealed class LessonLedger
                 // 用上一节/下一节序号 + 课间名 + 当前时间点开始时刻兜底，保证每个课间唯一且稳定。
                 : "break|" + snapshot.At.ToString("yyyy-MM-dd") + "|" + snapshot.PreviousLessonIndex + "|" +
                   snapshot.NextLessonIndex + "|" + (snapshot.BreakName ?? "") + "|" +
-                  (snapshot.CurrentStartAt?.ToString("HH:mm") ?? snapshot.At.ToString("HH:mm"));
+                  (snapshot.CurrentStartAt?.ToString("HH:mm") ?? "na");
         }
 
         if (snapshot.State == LessonStates.AfterSchool)
         {
-            // 同一天可能因为调课/临时课表出现两次「放学」快照；带上时刻，避免把第二次当成已提醒过。
-            return "after|" + snapshot.At.ToString("yyyy-MM-dd") + "|" + snapshot.PreviousLessonIndex + "|" +
-                   (snapshot.PreviousSubject ?? "") + "|" + snapshot.At.ToString("HH:mm");
+            // 同一天可能因为调课/临时课表出现两次「放学」快照；用上一节的结束时刻区分，
+            // 但绝不能用 snapshot.At：心跳每 60 秒更新一次 At，会每天把 5 分钟倒计时重置。
+            var anchor = snapshot.CurrentEndAt ?? snapshot.CurrentStartAt;
+            return "after|" + (anchor ?? snapshot.At).ToString("yyyy-MM-dd") + "|" + snapshot.PreviousLessonIndex + "|" +
+                   (snapshot.PreviousSubject ?? "") + "|" + (anchor?.ToString("HH:mm") ?? "na");
         }
 
         if (snapshot.NextStartAt is { } next) return next.ToString("yyyy-MM-dd HH:mm");

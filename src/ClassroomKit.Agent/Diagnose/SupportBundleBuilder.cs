@@ -1,3 +1,4 @@
+using System.Net;
 using System.Net.NetworkInformation;
 using System.Runtime.InteropServices;
 using System.Text;
@@ -37,6 +38,9 @@ public static class SupportBundleBuilder
             entries.Add(new KeyValuePair<string, string>(log.Name, log.Text));
 
         // 机器名、用户名、热点名、网卡名、客户端名也当作密钥替换：日志里经常带着它们，不能只遮 token。
+        string? dnsName = null;
+        try { dnsName = Dns.GetHostName(); }
+        catch { /* 解析主机名失败不是诊断包生成失败的理由 */ }
         var secrets = new List<string?>
         {
             config.Token,
@@ -44,6 +48,11 @@ public static class SupportBundleBuilder
             Environment.MachineName,
             Environment.UserName,
             Environment.UserDomainName,
+            dnsName,
+            Environment.GetEnvironmentVariable("COMPUTERNAME"),
+            Environment.GetEnvironmentVariable("USERNAME"),
+            Environment.GetEnvironmentVariable("USERDOMAIN"),
+            Environment.GetEnvironmentVariable("USERDNSDOMAIN"),
             config.Hotspot.Ssid,
             rt.Guard.LastSnapshot?.CurrentSsid,
             string.Equals(config.Uplink.Mode, "auto", StringComparison.OrdinalIgnoreCase) ? null : config.Uplink.Mode,
@@ -80,7 +89,8 @@ public static class SupportBundleBuilder
     {
         "ClassroomKit 诊断包",
         "包含：自检结果、运行环境、配置摘要（不含令牌与热点密码）、在线设备、最近 5 个日志或崩溃报告。",
-        "已尽量脱敏：令牌/密码、计算机名/用户名、热点名、网卡名、设备名、IPv4/IPv6/MAC 与本地绝对路径都会变成掩码或占位符。",
+        "已尽量脱敏：令牌/密码、计算机名/用户名（含常见环境变量别名）、热点名、网卡名、设备名、IPv4/IPv6/MAC 与本地绝对路径都会变成掩码或占位符。",
+        "少于 3 个字符的短值不单独替换（否则会把正文里同名的字全遮掉）；名单外的新写法仍可能漏掉。",
         "自动脱敏不能保证覆盖所有写法，发送前仍建议打开 zip 人工检查一遍。",
         "生成时间：" + DateTimeOffset.Now.ToString("yyyy-MM-dd HH:mm:ss zzz"),
     });

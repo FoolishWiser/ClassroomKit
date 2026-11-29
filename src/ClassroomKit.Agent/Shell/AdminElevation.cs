@@ -38,6 +38,49 @@ public static class AdminElevation
     }
 
     /// <summary>
+    /// 以管理员重新启动自己（会弹一次 UAC），立刻返回，不等待子进程。
+    /// 给 HTTP API 用：请求线程不能挂在安全桌面上，用户点不点「是」由桌面决定。
+    /// </summary>
+    public static (bool Started, string Message) RunElevatedDetached(string arguments)
+    {
+        LastError = null;
+        if (!CanPrompt())
+        {
+            LastError = "当前没有可交互的桌面会话，无法弹出管理员授权；请到这台电脑前手动点一次";
+            return (false, LastError);
+        }
+
+        var psi = new ProcessStartInfo(Paths.ExePath, arguments)
+        {
+            UseShellExecute = true,
+            Verb = "runas",
+            WindowStyle = ProcessWindowStyle.Hidden
+        };
+
+        try
+        {
+            var proc = Process.Start(psi);
+            if (proc is null)
+            {
+                LastError = "提权启动失败：进程没有起来";
+                return (false, LastError);
+            }
+            proc.Dispose();
+            return (true, "已请求管理员授权：请到这台电脑的桌面上点「是」，确认后新上限才会生效");
+        }
+        catch (Win32Exception ex) when (ex.NativeErrorCode == 1223)
+        {
+            LastError = "用户取消了管理员授权";
+            return (false, LastError);
+        }
+        catch (Exception ex)
+        {
+            LastError = "提权启动失败：" + ex.Message;
+            return (false, LastError);
+        }
+    }
+
+    /// <summary>
     /// 以管理员重新启动自己（会弹一次 UAC），并等待结束。
     /// 返回值：子进程退出码；-1 启动失败、-2 没有交互桌面（拒绝弹窗）、-3 等待超时已杀掉、-4 用户取消。
     /// </summary>

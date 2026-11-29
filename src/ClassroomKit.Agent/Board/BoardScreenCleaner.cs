@@ -39,16 +39,25 @@ internal static class BoardScreenCleaner
             Input.Click(centerX, centerY);
             Thread.Sleep(80);
 
-            var before = Input.Fingerprint(board.X, board.Y, width, height);
-            if (before is null) return (false, "清屏失败：无法截取板书窗口");
+            // 优先用窗口自己的内容做指纹：置顶窗、输入法、通知出现时屏幕像素会变，但那不是清屏。
+            var useWindow = Input.WindowFingerprint((IntPtr)board.Handle) is not null;
+            double[]? Capture() => useWindow
+                ? Input.WindowFingerprint((IntPtr)board.Handle)
+                : Input.IsForeground(board.Handle) && Input.IsExposedAt(centerX, centerY, board.Handle)
+                    ? Input.Fingerprint(board.X, board.Y, width, height)
+                    : null;
+
+            var before = Capture();
+            if (before is null)
+                return (false, useWindow ? "清屏失败：无法读取板书窗口内容" : "清屏失败：无法确认板书窗口前台且未被遮挡");
 
             var key = NormalizeKey(clearKey);
-            var first = SendAndMeasure(board, before, key);
+            var first = SendAndMeasure(board, before, key, useWindow);
             if (first >= ChangedThreshold)
                 return (true, $"已按 Ctrl+A + {KeyText(key)} 清屏");
 
             var alternate = key == "backspace" ? "delete" : "backspace";
-            var second = SendAndMeasure(board, before, alternate);
+            var second = SendAndMeasure(board, before, alternate, useWindow);
             if (second >= ChangedThreshold)
                 return (true, $"已按 Ctrl+A + {KeyText(alternate)} 清屏");
 
@@ -62,7 +71,7 @@ internal static class BoardScreenCleaner
         }
     }
 
-    private static double SendAndMeasure(WindowInfo board, double[] before, string key)
+    private static double SendAndMeasure(WindowInfo board, double[] before, string key, bool useWindow)
     {
         Input.SendCtrlA();
         Thread.Sleep(120);
@@ -70,7 +79,14 @@ internal static class BoardScreenCleaner
         else Input.SendDelete();
         Thread.Sleep(350);
 
-        var after = Input.Fingerprint(board.X, board.Y, Math.Max(1, board.Width), Math.Max(1, board.Height));
+        // 屏幕模式要求窗口仍在前台且未被遮挡；确认不了就不算清屏成功。
+        var centerX = board.X + Math.Max(1, board.Width) / 2;
+        var centerY = board.Y + Math.Max(1, board.Height) / 2;
+        var after = useWindow
+            ? Input.WindowFingerprint((IntPtr)board.Handle)
+            : Input.IsForeground(board.Handle) && Input.IsExposedAt(centerX, centerY, board.Handle)
+                ? Input.Fingerprint(board.X, board.Y, Math.Max(1, board.Width), Math.Max(1, board.Height))
+                : null;
         return after is null ? 0 : Input.Difference(before, after);
     }
 

@@ -41,7 +41,7 @@
                     <TextBlock Text="命名模板" Style="{StaticResource FieldLabel}" Margin="0,16,0,6" />
                     <TextBox Style="{StaticResource Input}" Text="{Binding EditNameTemplate, UpdateSourceTrigger=PropertyChanged}"
                              Tag="{}{科目}_{节次}_{日期}_{时间}" />
-                    <TextBlock Text="占位符：{科目} {日期} {时间} {节次} {周几}。没写 {节次} 时，打开「文件名里带上第几节」会自动补上。"
+                    <TextBlock Text="占位符：{科目} {日期} {时间} {节次} {周几}。模板里必须显式写 {节次} 才会出现第几节；没写就不会自动补。"
                                Style="{StaticResource Caption}" Margin="0,4,0,0" TextWrapping="Wrap" />
                     <Button Content="保存板书设置" Style="{StaticResource PrimaryButton}" Margin="0,18,0,0"
                             HorizontalAlignment="Left" Command="{Binding SaveLessonCommand}" />

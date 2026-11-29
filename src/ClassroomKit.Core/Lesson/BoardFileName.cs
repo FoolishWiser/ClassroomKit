@@ -50,12 +50,16 @@ public static class BoardFileName
         return cut.Trim(' ', '.', '_', '-');
     }
 
+    /// <summary>模板为空时用默认模板；默认模板里一定有 {节次}。</summary>
+    public static bool HasPeriodPlaceholder(string? template) =>
+        string.IsNullOrWhiteSpace(template) || template.Contains("{节次}", StringComparison.Ordinal);
+
     /// <summary>
     /// 渲染模板；模板为空用默认模板，渲染后为空退回「板书_日期_时间」。
-    /// includeLessonInName=false 时 {节次} 渲染为空，不再自作主张补「_第N节」。
+    /// includeLessonInName=false 或节次不可信时 {节次} 渲染为空，不再自作主张补「_第N节」。
     /// </summary>
     public static string Render(string? template, string? subject, DateTimeOffset at, int lessonIndex = 0,
-        bool includeLessonInName = true)
+        bool includeLessonInName = true, bool ordinalReliable = true)
     {
         var tpl = string.IsNullOrWhiteSpace(template) ? DefaultTemplate : template;
         // 快照里的时刻本身就带本地偏移（插件用 DateTimeOffset.Now 构造），
@@ -63,7 +67,7 @@ public static class BoardFileName
         var local = at;
         var date = local.ToString("yyyy-MM-dd");
         var time = local.ToString("HH-mm");
-        var period = includeLessonInName && lessonIndex > 0 ? $"第{lessonIndex}节" : "";
+        var period = includeLessonInName && ordinalReliable && lessonIndex > 0 ? $"第{lessonIndex}节" : "";
         var weekday = "周" + "日一二三四五六"[(int)local.DayOfWeek];
         // 没有科目名时用「板书」占位，否则默认模板会渲染成 _2026-11-14_10-05 这种不好认的名字
         var name = Sanitize(subject) is { Length: > 0 } s ? s : "板书";

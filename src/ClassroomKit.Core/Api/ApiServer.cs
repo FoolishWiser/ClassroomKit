@@ -66,7 +66,7 @@ public sealed class ApiServer
     /// <summary>手动刷新加速记录并写入 hosts（force=true 表示忽略「已能直连」的判断）。</summary>
     public Func<bool, CancellationToken, Task<(bool Ok, string Message)>>? RefreshHosts { get; set; }
     /// <summary>还原 hosts（删掉受管区块）。</summary>
-    public Func<CancellationToken, Task<(bool Ok, string Message)>>? RestoreHosts { get; set; }
+    public Func<CancellationToken, Task<(bool Ok, string Message, bool Pending)>>? RestoreHosts { get; set; }
     /// <summary>安装/修复 SYSTEM 护航任务（会弹一次管理员授权）。</summary>
     public Func<(bool Ok, string Message)>? InstallService { get; set; }
     /// <summary>课表状态（GET /api/lesson）。</summary>
@@ -512,8 +512,12 @@ public sealed class ApiServer
             {
                 var fields = ReadFields(request);
                 var clear = fields.TryGetValue("clear", out var clearValue) && IsOn(clearValue);
-                var snooze = !clear && !(fields.TryGetValue("snooze", out var snoozeValue) && !IsOn(snoozeValue));
-                var date = snooze ? ConflictSnooze.Today(DateTimeOffset.Now) : "";
+                var snooze = fields.TryGetValue("snooze", out var snoozeValue) && IsOn(snoozeValue);
+                if (!clear && !snooze)
+                {
+                    return HttpResponse.Text("conflict-snooze 需要显式传 snooze=1（今天不再提醒）或 clear=1（恢复提醒）", 400);
+                }
+                var date = snooze && !clear ? ConflictSnooze.Today(DateTimeOffset.Now) : "";
                 _config.Update(c =>
                 {
                     c.Conflict.SnoozeDate = date;
@@ -542,9 +546,9 @@ public sealed class ApiServer
             case "hosts-restore":
             {
                 if (RestoreHosts is null) return HttpResponse.Text("not supported", 409);
-                var (ok, message) = await RestoreHosts(ct);
+                var (ok, message, pending) = await RestoreHosts(ct);
                 _log.Info($"hosts 还原：{message}");
-                return HttpResponse.Json(JsonSerializer.Serialize(new { ok, action, message }, Json), ok ? 200 : 500);
+                return HttpResponse.Json(JsonSerializer.Serialize(new { ok, action, message, pending }, Json), ok ? 200 : 500);
             }
 
             case "install-service":

@@ -21,6 +21,8 @@ internal static class Native
     public const int SwRestore = 9;
     public const int SwShowNoActivate = 4;
 
+    public const uint PwRenderFullContent = 0x00000002;
+
     public const uint MouseLeftDown = 0x0002;
     public const uint MouseLeftUp = 0x0004;
     public const uint KeyEventKeyUp = 0x0002;
@@ -52,6 +54,9 @@ internal static class Native
 
     [DllImport("user32.dll")]
     public static extern bool GetWindowRect(IntPtr hWnd, out Rect rect);
+
+    [DllImport("user32.dll")]
+    public static extern bool PrintWindow(IntPtr hWnd, IntPtr hdc, uint flags);
 
     [DllImport("user32.dll")]
     public static extern bool IsWindow(IntPtr hWnd);

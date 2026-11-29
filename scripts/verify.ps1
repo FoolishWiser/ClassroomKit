@@ -290,7 +290,7 @@ if (-not $cfg) {
     # ---------- 计划任务 / 进程 ----------
     Test-Name "登录自启任务已注册且指向本体" {
         $out = (& schtasks.exe /Query /TN "ClassroomKit-Agent" /XML 2>&1) -join "`n"
-        $expected = Join-Path ([Environment]::GetFolderPath("ProgramFiles")) "ClassroomKitClassroomKit.Agent.exe"
+        $expected = Join-Path (Join-Path ([Environment]::GetFolderPath("ProgramFiles")) "ClassroomKit") "ClassroomKit.Agent.exe"
         try {
             [xml]$doc = $out
             $command = ([string]$doc.Task.Actions.Exec.Command).Trim().Trim('"')

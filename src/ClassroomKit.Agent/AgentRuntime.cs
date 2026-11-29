@@ -47,12 +47,12 @@ public sealed class AgentRuntime : IDisposable
         Api.RepairNetwork = ct => Guard.RepairNowAsync(ct);
         Api.ApplyPolicy = SetPolicy;
         Api.ApplySettings = ApplySettings;
-        // HTTP 入口不许弹 UAC：用户可能不在电脑前，安全桌面会把整台机器卡住
+        // HTTP 入口不能阻塞等 UAC：只请求授权后立刻返回，用户点不点「是」由桌面决定
         Api.FixPeersAsync = (force, ct) => Task.Run(() =>
         {
             var clients = Guard.ClientsKnown ? Guard.Clients.Count : -1;
-            return Commands.FixPeersCore(Log, allowPrompt: false, force: force, connectedClients: clients);
-        }, ct);
+            return Commands.RequestFixPeers(Log, force, clients);
+        });
         Api.LaunchBcuAsync = (ct) => Task.FromResult(BcuLauncher.Launch(Config.Current.Bcu));
         Api.GetUplinks = UplinksDto;
 
@@ -819,7 +819,10 @@ public sealed class AgentRuntime : IDisposable
 
             if (nameWithLesson && files.Count > 0)
             {
-                var baseName = BoardFileName.Render(cfg.NameTemplate, subject, now, lessonIndex, cfg.IncludeLessonInName);
+                var baseName = BoardFileName.Render(cfg.NameTemplate, subject, now, lessonIndex,
+                    cfg.IncludeLessonInName, lesson?.OrdinalReliable ?? false);
+                if (cfg.IncludeLessonInName && !BoardFileName.HasPeriodPlaceholder(cfg.NameTemplate))
+                    Log.Warn("文件名模板里没有 {节次}，开启「文件名里带上第几节」也不会出现节次；请在模板里显式写 {节次}");
                 var rename = BoardFileName.ApplyTo(files, baseName);
                 files = rename.Files;
                 renameFailed = rename.Failed;
