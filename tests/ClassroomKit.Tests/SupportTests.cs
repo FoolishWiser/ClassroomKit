@@ -71,6 +71,16 @@ internal static class SupportTests
             Contains(clean, "token=***");
         });
 
+        Run("诊断包脱敏：IPv6、无分隔 MAC、主机名都被替换，时间戳不误伤", () =>
+        {
+            var text = "ip=2001:db8::1 mac=aabbccddeeff host=TEACHER-PC at=09:34:39";
+            var clean = SupportBundle.Redact(text, new[] { "teacher-pc" });
+            False(clean.Contains("2001:db8"), "IPv6 不应保留");
+            False(clean.Contains("aabbccddeeff"), "无分隔的 MAC 不应保留");
+            False(clean.Contains("TEACHER-PC", StringComparison.OrdinalIgnoreCase), "主机名不应保留");
+            Contains(clean, "09:34:39", "时分秒不能被当成 IPv6/MAC");
+        });
+
         Run("诊断包脱敏：显式传入的热点密码也会被替换", () =>
         {
             var clean = SupportBundle.Redact("ssid=教室热点 密码=abc-def-ghi", new[] { "abc-def-ghi" });

@@ -21,7 +21,25 @@ public sealed class WeiciRunner
 
     public WeiciRunner(AppLog log) => _log = log;
 
+    private static int _running;
+
+    /// <summary>同一时间只允许一次领读：UI 的按钮状态挡不住第二个入口/重复注入。</summary>
     public async Task<WeiciResult> RunAsync(WeiciConfig config, Action<string> log, CancellationToken ct)
+    {
+        if (Interlocked.CompareExchange(ref _running, 1, 0) != 0)
+            return WeiciResult.Fail("ALREADY_RUNNING", "已有一次自动领读在运行，请先取消或等它结束");
+
+        try
+        {
+            return await RunCoreAsync(config, log, ct).ConfigureAwait(false);
+        }
+        finally
+        {
+            Interlocked.Exchange(ref _running, 0);
+        }
+    }
+
+    private async Task<WeiciResult> RunCoreAsync(WeiciConfig config, Action<string> log, CancellationToken ct)
     {
         // 配置对象是活的：启动/扫描可能要几十秒，期间面板改动不能影响这一次领读。
         config = JsonSerializer.Deserialize<WeiciConfig>(JsonSerializer.Serialize(config)) ?? config;
@@ -97,13 +115,15 @@ public sealed class WeiciRunner
             catch (OperationCanceledException)
             {
                 // ct 取消时页面里的 start() 还在跑：单独发一次 stop，避免取消后它继续点开始。
-                try
-                {
-                    using var stopCts = new CancellationTokenSource(1500);
-                    await cdp.EvalAsync("window.__WAR.stop()", false, 1500, stopCts.Token).ConfigureAwait(false);
-                }
-                catch { /* 连接已断时尽力而为 */ }
+                await TryStopAsync(cdp).ConfigureAwait(false);
                 throw;
+            }
+            catch (TimeoutException ex)
+            {
+                // 页面脚本超时也可能已经点过「开始」：先请求停止，别让它在后台继续领读。
+                await TryStopAsync(cdp).ConfigureAwait(false);
+                last = ex;
+                log("页面脚本超时，已请求停止：" + ex.Message);
             }
             catch (Exception ex)
             {
@@ -113,6 +133,16 @@ public sealed class WeiciRunner
         }
 
         return WeiciResult.Fail("FAILED", last?.Message ?? "没有窗口能执行领读");
+    }
+
+    private static async Task TryStopAsync(WeiciCdp cdp)
+    {
+        try
+        {
+            using var stopCts = new CancellationTokenSource(1500);
+            await cdp.EvalAsync("window.__WAR.stop()", false, 1500, stopCts.Token).ConfigureAwait(false);
+        }
+        catch { /* 连接已断时尽力而为 */ }
     }
 
     private static WeiciResult Parse(string raw)
@@ -144,6 +174,8 @@ public sealed class WeiciRunner
         "WORD_NOT_FOUND" => "没找到指定的首词或尾词；请检查拼写或换一个单元",
         "NO_FIRST_WORD" => "首词不能为空",
         "NO_START_BUTTON" => "没有找到「开始」按钮，本次没有真正开始领读",
+        "START_NOT_CONFIRMED" => "点了「开始」但设置对话框没有关闭，本次没有真正开始领读",
+        "ALREADY_RUNNING" => "已经有一次自动领读在运行，请先取消或等它结束",
         "SETTING_NOT_APPLIED" => "发音或播放次数没有设置成功，请确认维词版本里的选项文字是否变了",
         "STOPPED" => "已按请求停止领读",
         "PORT_NOT_WEICI" => "调试端口上的页面不是维词，可能被别的程序占用",

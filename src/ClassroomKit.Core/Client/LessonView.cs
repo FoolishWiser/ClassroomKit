@@ -27,6 +27,9 @@ public sealed record LessonView
 
     public int LessonIndex { get; init; }
 
+    /// <summary>节次是否可信；false 时界面显示「节次未知」，不写第 N 节。</summary>
+    public bool OrdinalReliable { get; init; } = true;
+
     public bool PlanLoaded { get; init; }
 
     /// <summary>快照距今多少秒；超过 180 秒视为过期。</summary>

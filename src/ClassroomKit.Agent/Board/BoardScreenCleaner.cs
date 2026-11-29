@@ -22,9 +22,21 @@ internal static class BoardScreenCleaner
 
             var width = Math.Max(1, board.Width);
             var height = Math.Max(1, board.Height);
+            var centerX = board.X + width / 2;
+            var centerY = board.Y + height / 2;
+
+            // 点击用的是屏幕坐标，板书窗口被其它窗口挡住时，点下去会点在别人身上
+            // （然后 Ctrl+A、Delete 也跟着发给了那个窗口）。先确认最上层就是板书（报告 56）。
+            if (!Input.IsExposedAt(centerX, centerY, board.Handle))
+            {
+                Input.ForceForeground(board.Handle);
+                Thread.Sleep(150);
+                if (!Input.IsExposedAt(centerX, centerY, board.Handle))
+                    return (false, "清屏失败：板书窗口被其它窗口挡住，未清屏");
+            }
 
             // 点一下画布中心，确保键盘焦点在板书上，而不是标题栏或工具栏。
-            Input.Click(board.X + width / 2, board.Y + height / 2);
+            Input.Click(centerX, centerY);
             Thread.Sleep(80);
 
             var before = Input.Fingerprint(board.X, board.Y, width, height);

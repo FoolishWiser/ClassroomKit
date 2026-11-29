@@ -1,4 +1,5 @@
 using ClassroomKit.Core.Board;
+using ClassroomKit.Core.Lesson;
 using static ClassroomKit.Tests.Harness;
 
 namespace ClassroomKit.Tests;
@@ -35,6 +36,41 @@ internal static class BoardTests
 
     public static async Task RunAsync()
     {
+        {
+            await Run("续用提示只在本节开始后 10 分钟内弹，过半节课不再顶掉当前板书", () =>
+            {
+                var dir = Path.Combine(Path.GetTempPath(), "ck-reuse-" + Guid.NewGuid().ToString("N"));
+                Directory.CreateDirectory(dir);
+                try
+                {
+                    var now = new DateTimeOffset(2026, 11, 14, 10, 0, 0, TimeSpan.FromHours(8));
+                    var archive = new BoardArchive(Path.Combine(dir, "index.json"));
+                    archive.Add(new BoardRecord("r1", "数学", 2, now.AddHours(-1), dir, new[] { Path.Combine(dir, "a.pdf") }));
+
+                    var snapshot = LessonSnapshot.FromClassIsland(
+                        state: LessonStates.Class,
+                        currentSubject: "数学",
+                        nextSubject: "语文",
+                        previousSubject: "数学",
+                        nextStartAt: now.AddMinutes(40),
+                        secondsToNext: 2400,
+                        lessonIndex: 3,
+                        planLoaded: true,
+                        at: now,
+                        subjects: Array.Empty<string>(),
+                        currentStartAt: now,
+                        currentEndAt: now.AddMinutes(40),
+                        previousLessonIndex: 2,
+                        nextLessonIndex: 4);
+
+                    NotNull(BoardReusePlanner.FromSnapshot(snapshot, archive, now.AddMinutes(8)), "第 8 分钟仍可提示");
+                    True(BoardReusePlanner.FromSnapshot(snapshot, archive, now.AddMinutes(11)) is null, "第 11 分钟不应再提示");
+                    True(BoardReusePlanner.FromSnapshot(snapshot, archive, now.AddMinutes(-3)) is null, "课前 3 分钟不应提示");
+                }
+                finally { try { Directory.Delete(dir, true); } catch { } }
+            });
+        }
+
         {
             await Run("悬浮窗：ClassIn 496x496 置顶小块被认成 ClassInFloating", () =>
             {

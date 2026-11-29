@@ -121,7 +121,7 @@ internal static class LessonTests
             var d = ledger.Evaluate(Now, new LessonConfig());
             True(d.Show, "放学后应该提醒保存最后一节的板书");
             Eq("数学", d.Subject);
-            Eq("after|2026-11-14|数学", d.Key);
+            Eq("after|2026-11-14|0|数学|10:00", d.Key);
         });
 
         Run("连堂课间不保存，等这门课最后一段下课再存", () =>

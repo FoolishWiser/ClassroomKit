@@ -6,16 +6,25 @@ namespace ClassroomKit.Agent.Shell;
 
 /// <summary>
 /// 未处理异常落盘：老师那边崩了以后，不用现场复现也能拿到堆栈。
-/// 只写文件、不弹自定义窗、不吞异常——进程该退还是退，避免带病继续跑。
+/// 界面分发器异常记录后吃掉并弹一次可关闭提示，让托盘/热点继续工作；
+/// 进程级异常（AppDomain/任务）仍只落盘，避免带病继续跑。
 /// </summary>
 public static class CrashLog
 {
     private static int _writing;
     private static readonly object Gate = new();
 
+    private static long _lastNotice;
+
     public static void Install(System.Windows.Application app)
     {
-        app.DispatcherUnhandledException += (_, e) => Write("ui", e.Exception);
+        // 界面线程的异常记录后必须吃掉：否则一个页面绑定错误就把整个进程带走，托盘和热点也一起消失。
+        app.DispatcherUnhandledException += (_, e) =>
+        {
+            var path = Write("ui", e.Exception);
+            e.Handled = true;
+            Notify(path, e.Exception);
+        };
         System.Windows.Forms.Application.SetUnhandledExceptionMode(
             System.Windows.Forms.UnhandledExceptionMode.CatchException);
         System.Windows.Forms.Application.ThreadException += (_, e) => Write("winforms", e.Exception);
@@ -25,6 +34,27 @@ public static class CrashLog
             Write("task", e.Exception);
             e.SetObserved();
         };
+    }
+
+    /// <summary>弹一次可关闭的错误框；10 秒内重复异常不再铺一屏窗口。</summary>
+    private static void Notify(string? path, Exception ex)
+    {
+        var now = Environment.TickCount64;
+        var last = Interlocked.Read(ref _lastNotice);
+        if (now - last < 10_000) return;
+        Interlocked.Exchange(ref _lastNotice, now);
+        try
+        {
+            var detail = string.IsNullOrWhiteSpace(path) ? "" : "\n\n日志：" + path;
+            System.Windows.MessageBox.Show(
+                "ClassroomKit 遇到一个界面错误，但主程序还在运行。可以继续用托盘；如果反复出现，请把日志发给维护者。\n\n"
+                + ex.GetType().Name + "：" + ex.Message + detail,
+                "ClassroomKit", MessageBoxButton.OK, MessageBoxImage.Warning);
+        }
+        catch
+        {
+            // 连提示框都弹不出来时只能靠日志
+        }
     }
 
     /// <summary>返回写出的文件路径；写不进去时返回 null（崩溃路径本身不能再抛）。</summary>

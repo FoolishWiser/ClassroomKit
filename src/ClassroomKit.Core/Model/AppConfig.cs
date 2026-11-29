@@ -158,6 +158,12 @@ public sealed class LessonConfig
     /// </summary>
     public List<string> SkipBreakNames { get; set; } = new();
 
+    /// <summary>
+    /// 连堂课间是否也自动保存（默认 false：等这门课最后一段下课再存）。
+    /// 打开后连堂课间会保存上一段板书，但不会清屏——下一节还要接着用。
+    /// </summary>
+    public bool SaveContinuous { get; set; }
+
     public void Normalize()
     {
         SkipBreakNames = (SkipBreakNames ?? new List<string>())

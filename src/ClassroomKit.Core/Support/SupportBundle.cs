@@ -21,6 +21,11 @@ public static class SupportBundle
     private static readonly Regex UncPath = new(@"(?i)\\\\[^\\\r\n""']+\\[^\\\r\n""']+(?:\\[^\\\r\n""']*)*", RegexOptions.Compiled);
     private static readonly Regex Ipv4 = new(@"\b(?:\d{1,3}\.){3}\d{1,3}\b", RegexOptions.Compiled);
     private static readonly Regex Mac = new(@"(?i)\b(?:[0-9a-f]{2}[:-]){5}[0-9a-f]{2}\b", RegexOptions.Compiled);
+    private static readonly Regex BareMac = new(@"(?i)\b[0-9a-f]{12}\b", RegexOptions.Compiled);
+    // IPv6 只认带 "::" 的压缩形式或完整 8 组，避免把 09:34:39 这种时间当地址。
+    private static readonly Regex Ipv6 = new(
+        @"(?i)(?<![0-9a-f:])(?:(?:[0-9a-f]{1,4}:){7}[0-9a-f]{1,4}|(?:[0-9a-f]{1,4}:){1,7}:|(?:[0-9a-f]{1,4}:){1,6}:[0-9a-f]{1,4}|(?:[0-9a-f]{1,4}:){1,5}(?::[0-9a-f]{1,4}){1,2}|(?:[0-9a-f]{1,4}:){1,4}(?::[0-9a-f]{1,4}){1,3}|(?:[0-9a-f]{1,4}:){1,3}(?::[0-9a-f]{1,4}){1,4}|(?:[0-9a-f]{1,4}:){1,2}(?::[0-9a-f]{1,4}){1,5}|[0-9a-f]{1,4}:(?:(?::[0-9a-f]{1,4}){1,6})|:(?:(?::[0-9a-f]{1,4}){1,7}|:))(?:%[0-9a-z]+)?(?![0-9a-f:])",
+        RegexOptions.Compiled);
 
     public static string Redact(string text, IEnumerable<string>? secrets = null)
     {
@@ -31,15 +36,23 @@ public static class SupportBundle
         result = UncPath.Replace(result, "<路径>");
         result = Ipv4.Replace(result, "<IP>");
         result = Mac.Replace(result, "<MAC>");
+        result = BareMac.Replace(result, "<MAC>");
+        result = Ipv6.Replace(result, "<IP>");
         result = SecretPair.Replace(result, "$1=***");
         result = QueryToken.Replace(result, "$1***");
         result = Bearer.Replace(result, "$1***");
         if (secrets is not null)
         {
-            foreach (var secret in secrets)
+            // 一次扫描替换全部名字：逐个 Replace 会让短名字先命中，把长名字切碎后漏掉。
+            var list = secrets
+                .Where(secret => !string.IsNullOrWhiteSpace(secret) && secret.Length >= 3)
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .OrderByDescending(secret => secret.Length)
+                .ToArray();
+            if (list.Length > 0)
             {
-                if (!string.IsNullOrWhiteSpace(secret) && secret.Length >= 3)
-                    result = result.Replace(secret, "***", StringComparison.Ordinal);
+                var pattern = string.Join("|", list.Select(Regex.Escape));
+                result = Regex.Replace(result, pattern, "***", RegexOptions.IgnoreCase);
             }
         }
 

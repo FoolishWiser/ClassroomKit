@@ -1,5 +1,6 @@
 using ClassroomKit.Agent.Hosts;
 using ClassroomKit.Agent.Shell;
+using ClassroomKit.Agent.Update;
 using ClassroomKit.Core.Logging;
 using ClassroomKit.Core.Update;
 
@@ -80,22 +81,84 @@ public static class ServiceTick
             return;
         }
 
-        // 30 分钟时效挡不住“旧请求在新版本装好之后才被捡起来”。安装包放在 update<版本> 下，
-        // 目录名就是版本；不比当前版本新就丢掉，避免把已经升好的机器装回旧版。
-        var requested = VersionFromInstallPath(request.MsiPath);
-        if (requested is not null && !UpdateVersion.IsNewer(requested, AgentRuntime.DisplayVersion()))
+        // ProgramData 是普通用户可写的：请求里的路径、版本、摘要必须自洽，
+        // 否则等于让任何人往信箱里塞一个包，让 SYSTEM 以管理员身份装。
+        string full;
+        try { full = Path.GetFullPath(request.MsiPath); }
+        catch (Exception ex)
         {
-            ServiceChannel.Delete(ServiceChannel.InstallRequestPath);
-            log.Warn($"丢弃不会升级的静默安装请求：请求 {requested}，当前 {AgentRuntime.DisplayVersion()}");
+            Reject(log, request, "安装包路径无效：" + ex.Message);
             return;
         }
 
-        log.Info($"护航任务开始静默安装：{Path.GetFileName(request.MsiPath)}");
+        var root = Path.GetFullPath(UpdateService.UpdateRoot)
+            .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + Path.DirectorySeparatorChar;
+        if (!full.StartsWith(root, StringComparison.OrdinalIgnoreCase))
+        {
+            Reject(log, request, "安装包不在升级目录里，拒绝执行");
+            return;
+        }
+
+        var requested = (request.Version ?? "").Trim();
+        if (!Version.TryParse(requested, out _))
+        {
+            Reject(log, request, "安装请求没有有效版本号，拒绝执行（旧版本发出的请求请重新升级）");
+            return;
+        }
+
+        // 30 分钟时效挡不住“旧请求在新版本装好之后才被捡起来”。只装比当前新的版本。
+        if (!UpdateVersion.IsNewer(requested, AgentRuntime.DisplayVersion()))
+        {
+            Reject(log, request, $"请求版本 {requested} 不比当前 {AgentRuntime.DisplayVersion()} 新，丢弃");
+            return;
+        }
+
+        var expected = (request.Sha256 ?? "").Trim().ToLowerInvariant();
+        if (expected.Length != 64 || !expected.All(Uri.IsHexDigit))
+        {
+            Reject(log, request, "安装请求没有有效 sha256 摘要，拒绝执行");
+            return;
+        }
+
+        if (!File.Exists(full))
+        {
+            Reject(log, request, "安装包已经不存在：" + full);
+            return;
+        }
+
+        var actual = Sha256Of(full);
+        if (!string.Equals(actual, expected, StringComparison.OrdinalIgnoreCase))
+        {
+            Reject(log, request, $"安装包 sha256 与请求不一致（期望 {expected[..12]}…，实际 {actual[..12]}…），拒绝执行");
+            return;
+        }
+
+        // 先复制到只有 SYSTEM/Administrators 能写的 staging，再让 msiexec 装这份副本：
+        // 校验完到 msiexec 启动之间，普通用户不能再把包换掉。
+        var staged = Path.Combine(Paths.InstallStagingDir, request.Id + ".msi");
+        try
+        {
+            Directory.CreateDirectory(Paths.InstallStagingDir);
+            File.Copy(full, staged, overwrite: true);
+            var stagedHash = Sha256Of(staged);
+            if (!string.Equals(stagedHash, expected, StringComparison.OrdinalIgnoreCase))
+            {
+                Reject(log, request, "复制到安装暂存目录后摘要不一致，拒绝执行");
+                return;
+            }
+        }
+        catch (Exception ex)
+        {
+            Reject(log, request, "准备安装副本失败：" + ex.Message);
+            return;
+        }
+
+        log.Info($"护航任务开始静默安装：{request.AssetName ?? Path.GetFileName(full)}（{requested}，sha256 校验通过）");
         bool ok;
         string message;
         try
         {
-            (ok, message) = InstallRunner.Run(request.MsiPath, log);
+            (ok, message) = InstallRunner.Run(staged, log);
         }
         catch (Exception ex)
         {
@@ -114,21 +177,58 @@ public static class ServiceTick
         }
         finally
         {
-            ServiceChannel.Delete(ServiceChannel.InstallRequestPath);
+            // 装完就删暂存副本；MSI 已经结束，留着只会占几十 MB。
+            try { if (File.Exists(staged)) File.Delete(staged); } catch (Exception ex) { log.Warn("删除安装暂存副本失败：" + ex.Message); }
+
+            // 安装很慢时用户可能又点了升级，投递了新请求。只删自己这一条，
+            // 否则新请求会被顺手删掉，面板一直等一个永远不会被消费的安装。
+            try
+            {
+                var latest = ServiceChannel.Read<InstallRequest>(ServiceChannel.InstallRequestPath);
+                if (latest is null || latest.Id == request.Id)
+                {
+                    ServiceChannel.Delete(ServiceChannel.InstallRequestPath);
+                }
+                else
+                {
+                    log.Warn($"安装请求已被新请求替换（{request.Id} → {latest.Id}），保留新请求");
+                }
+            }
+            catch (Exception ex)
+            {
+                log.Warn("检查安装请求是否被替换失败，保留请求文件：" + ex.Message);
+            }
         }
         log.Info($"护航任务静默安装：{message}");
     }
 
-    private static string? VersionFromInstallPath(string path)
+    /// <summary>拒绝一个不安全的安装请求：写回原因，并只删自己这一条（新请求必须留着）。</summary>
+    private static void Reject(AppLog log, InstallRequest request, string message)
     {
+        log.Warn("拒绝静默安装请求：" + message);
         try
         {
-            var dir = Path.GetFileName(Path.GetDirectoryName(path) ?? "");
-            return Version.TryParse(dir, out _) ? dir : null;
+            ServiceChannel.Write(ServiceChannel.InstallStatusPath, new InstallStatus(request.Id, false, message, DateTimeOffset.Now));
         }
-        catch
+        catch (Exception ex)
         {
-            return null;
+            log.Warn("写回拒绝原因失败：" + ex.Message);
         }
+
+        try
+        {
+            var latest = ServiceChannel.Read<InstallRequest>(ServiceChannel.InstallRequestPath);
+            if (latest is null || latest.Id == request.Id) ServiceChannel.Delete(ServiceChannel.InstallRequestPath);
+        }
+        catch (Exception ex)
+        {
+            log.Warn("删除被拒绝的安装请求失败：" + ex.Message);
+        }
+    }
+
+    private static string Sha256Of(string path)
+    {
+        using var stream = File.OpenRead(path);
+        return Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(stream)).ToLowerInvariant();
     }
 }

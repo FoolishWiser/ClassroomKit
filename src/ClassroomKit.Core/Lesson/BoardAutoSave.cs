@@ -182,16 +182,8 @@ public sealed class BoardAutoSaveTracker
             if (!cfg.Lesson.Enabled)
                 return new BoardAutoSaveTick(ResetLocked(now, ""), false);
 
-            // 保存任务可能跑几十秒到几分钟：必须有自己的超时，不能一直停在「正在保存」。
-            if (_phase == BoardAutoSavePhases.Saving && !_dryRun)
-            {
-                var limit = TimeSpan.FromSeconds(Math.Clamp(cfg.BoardSave.LaunchTimeoutSec, 5, 600) + 90);
-                if (_savingStartedAt != default && now - _savingStartedAt > limit)
-                    return new BoardAutoSaveTick(FailSavingLocked(now, "保存超时，请手动保存板书"), false);
-                return new BoardAutoSaveTick(BuildLocked(now), false);
-            }
-
-            // 预览是独立演示，不依赖课表快照；真实保存才校验快照是否还对得上。
+            // 预览是独立演示，不依赖课表快照；真实保存（包括正在保存）都要校验快照是否还对得上：
+            // 课表已经切换/已经上课时必须立刻放弃，而不是等保存任务自己超时。
             if (!_dryRun)
             {
                 if (snapshot is null || _key is null)
@@ -205,6 +197,15 @@ public sealed class BoardAutoSaveTracker
 
                 if (_deadlineAt is { } deadline && now > deadline)
                     return new BoardAutoSaveTick(AbandonLocked(now, "快到上课时间，放弃本次自动保存"), false);
+            }
+
+            // 保存任务最多等 2 分钟：以前按「拉起 ClassIn 超时 + 90 秒」算到 11 分钟，
+            // 一旦保存卡住，整个课间都停在「正在保存」，下一次保存也没法开始。
+            if (_phase == BoardAutoSavePhases.Saving && !_dryRun)
+            {
+                if (_savingStartedAt != default && now - _savingStartedAt > TimeSpan.FromSeconds(120))
+                    return new BoardAutoSaveTick(FailSavingLocked(now, "保存超过 2 分钟仍未完成，已放弃本次自动保存；可稍后手动保存"), false);
+                return new BoardAutoSaveTick(BuildLocked(now), false);
             }
 
             if (_phase == BoardAutoSavePhases.Waiting)

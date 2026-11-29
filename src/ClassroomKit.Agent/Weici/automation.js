@@ -1,6 +1,7 @@
 (function () {
   var LOG = [];
   var STOP = false;
+  var RUNNING = false;
   function log(s) { LOG.push(String(s)); }
   function root() { var el = document.querySelector('#app'); return el && el.__vue__; }
   function walkFind(pred) {
@@ -146,6 +147,18 @@
   }
 
   async function start(from, to, opts) {
+    // 两个页面/两次点击同时进来时，第二次必须被挡住：以前每次 start 都把 STOP 清成 false，
+    // 第一轮的停止请求会被第二轮悄悄解除，两边一起点「开始」。
+    if (RUNNING) return { ok: false, code: 'ALREADY_RUNNING', log: LOG };
+    RUNNING = true;
+    try {
+      return await startRun(from, to, opts);
+    } finally {
+      RUNNING = false;
+    }
+  }
+
+  async function startRun(from, to, opts) {
     opts = opts || {};
     LOG.length = 0;
     STOP = false;
@@ -236,7 +249,14 @@
       var go = dlg.querySelector('.el-dialog__footer div.start');
       // 正式运行必须真的点到「开始」；没点到不能报 READY，否则老师会以为已经在领读。
       if (!go) return { ok: false, code: 'NO_START_BUTTON', detail: 'footer', log: LOG };
-      go.click(); started = true; await sleep(1500);
+      go.click();
+      // 点下去不等于真的开始：等设置对话框消失再报 STARTED，否则老师会以为已经在领读。
+      var confirmed = await waitUntil(function () {
+        if (!dlg || !dlg.isConnected) return true;
+        return dlg.offsetParent === null && dlg.getClientRects().length === 0;
+      }, 8000);
+      if (!confirmed) return { ok: false, code: STOP ? 'STOPPED' : 'START_NOT_CONFIRMED', log: LOG };
+      started = true;
     }
     return {
       ok: true, code: started ? 'STARTED' : 'READY',

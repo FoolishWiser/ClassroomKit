@@ -111,15 +111,12 @@ public sealed class ClassroomKitClient : IDisposable
     private async Task<HttpResponseMessage> SendAsync(HttpMethod method, string path, HttpContent? content,
         CancellationToken ct)
     {
-        using var request = new HttpRequestMessage(method, BaseUrl + path + TokenQuery()) { Content = content };
+        using var request = new HttpRequestMessage(method, BaseUrl + path) { Content = content };
         if (!string.IsNullOrWhiteSpace(Token))
             request.Headers.Add("X-Token", Token.Trim());
 
         return await _http.SendAsync(request, HttpCompletionOption.ResponseContentRead, ct).ConfigureAwait(false);
     }
-
-    private string TokenQuery() =>
-        string.IsNullOrWhiteSpace(Token) ? "" : "?t=" + Uri.EscapeDataString(Token.Trim());
 
     private static async Task<T> ReadAsync<T>(HttpResponseMessage res, CancellationToken ct)
     {

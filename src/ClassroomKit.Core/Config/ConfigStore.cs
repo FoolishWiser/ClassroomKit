@@ -1,5 +1,6 @@
 using System.Security.Cryptography;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using ClassroomKit.Core.Board;
 using ClassroomKit.Core.Hosts;
 using ClassroomKit.Core.Lesson;
@@ -19,7 +20,7 @@ public sealed class ConfigStore
     public ConfigStore(string filePath)
     {
         FilePath = filePath;
-        var loaded = LoadCore(filePath, out var corrupt);
+        var loaded = LoadCore(filePath, out var corrupt, out var tokenGenerated);
         if (corrupt)
         {
             // 读失败不等于首次运行：先备份坏文件，绝不覆盖原件。
@@ -52,7 +53,9 @@ public sealed class ConfigStore
         var legacy = loaded is not null && !HasOnboardingField(filePath);
         if (legacy) loaded!.Ui.OnboardingDone = true;
 
-        var dirty = loaded is null || legacy;
+        // 配置里 token 被清空时 LoadCore 会补一个新的；补出来的值也要落盘，
+        // 否则内存里的 token 和磁盘不一致，插件重启后又对不上（报告 22）。
+        var dirty = loaded is null || legacy || tokenGenerated;
         if (loaded is not null && loaded.SchemaVersion < CurrentSchemaVersion)
         {
             MigratedFrom = loaded.SchemaVersion;
@@ -67,7 +70,7 @@ public sealed class ConfigStore
     }
 
     /// <summary>当前配置结构版本。</summary>
-    public const int CurrentSchemaVersion = 9;
+    public const int CurrentSchemaVersion = 10;
 
     /// <summary>本次加载从哪个结构版本迁移过来；0 表示没有迁移。</summary>
     public int MigratedFrom { get; private set; }
@@ -107,6 +110,7 @@ public sealed class ConfigStore
     /// v6 → v7 只给 tray 段补保存菜单开关、给 update 段补 UpdatePlugin，不改任何已有值。
     /// v7 → v8 只把旧默认模板换成带 {节次} 的新默认；用户自定义模板原样保留。
     /// v8 → v9 删除 lesson.saveConnectedClasses（连堂课间不再保存），其它值不动。
+    /// v9 → v10 补回 lesson.saveContinuous（默认 false，仍是连堂课间不保存），其它值不动。
     /// 改机器名/热点名的动作由用户显式触发（面板按钮 / rename-ssid）。
     /// </summary>
     private static void Migrate(AppConfig cfg)
@@ -119,16 +123,18 @@ public sealed class ConfigStore
         }
         if (cfg.SchemaVersion < 8 && cfg.BoardSave is { } board)
         {
-            // 1.0.4 的四个新行为在升级时不能静默打开：清屏会按键、改名会移动文件、续用窗会弹窗。
-            board.IncludeLessonInName = false;
-            board.SubjectFolders = false;
-            board.ClearAfterSave = false;
-            board.ReusePrompt = false;
+            // v7 之前没有这四个字段，反序列化后的默认值本来就是 false；不要再强制覆盖，
+            // 否则用户手工写进配置的值会在升级时被静默改掉（报告 21）。
             if (board.NameTemplate == "{科目}_{日期}_{时间}")
             {
                 // 只认旧默认，用户自己写过的模板绝不覆盖
                 board.NameTemplate = BoardFileName.DefaultTemplate;
             }
+        }
+        if (cfg.SchemaVersion < 10 && cfg.Lesson is { } lesson)
+        {
+            // 1.1.1 重新给连堂课间保存一个显式开关，默认仍是「不保存」，保持 1.1.0 的行为。
+            lesson.SaveContinuous = false;
         }
         cfg.SchemaVersion = CurrentSchemaVersion;
     }
@@ -156,10 +162,14 @@ public sealed class ConfigStore
         AllowTrailingCommas = true
     };
 
-    public static AppConfig? Load(string filePath) => LoadCore(filePath, out _);
+    public static AppConfig? Load(string filePath) => LoadCore(filePath, out _, out _);
 
     private static AppConfig? LoadCore(string filePath, out bool corrupt)
+        => LoadCore(filePath, out corrupt, out _);
+
+    private static AppConfig? LoadCore(string filePath, out bool corrupt, out bool tokenGenerated)
     {
+        tokenGenerated = false;
         corrupt = false;
         try
         {
@@ -206,7 +216,7 @@ public sealed class ConfigStore
             if (cfg.Hosts.Sources is null || cfg.Hosts.Sources.Count == 0)
                 cfg.Hosts.Sources = new List<string>(HostsAccelerator.DefaultSources);
             if (cfg.Hosts.RefreshHours is < 1 or > 720) cfg.Hosts.RefreshHours = 24;
-            if (string.IsNullOrWhiteSpace(cfg.Token)) cfg.Token = NewToken();
+            if (string.IsNullOrWhiteSpace(cfg.Token)) { cfg.Token = NewToken(); tokenGenerated = true; }
             if (cfg.Port is < 1024 or > 65535) cfg.Port = 36037;
             if (cfg.Hotspot.GuardIntervalSec < 3) cfg.Hotspot.GuardIntervalSec = 3;
             if (cfg.Hotspot.TargetClients < 1) cfg.Hotspot.TargetClients = 10;
@@ -219,7 +229,11 @@ public sealed class ConfigStore
         }
     }
 
-    /// <summary>把无法解析的配置复制到同目录的 .bad-时间 文件；失败返回 null。</summary>
+    /// <summary>
+    /// 把无法解析的配置复制到同目录的 .bad-时间 文件；失败返回 null。
+    /// 坏文件里可能还有 token/热点密码：备份时置空，只保留结构给维护者看。
+    /// 只留最近 5 份，否则每次启动都留一个，半年后就是一个塞满密码的目录。
+    /// </summary>
     private static string? BackupCorrupt(string filePath)
     {
         try
@@ -228,7 +242,23 @@ public sealed class ConfigStore
             var backup = $"{filePath}.bad-{DateTime.Now:yyyyMMdd-HHmmss}";
             var n = 2;
             while (File.Exists(backup)) backup = $"{filePath}.bad-{DateTime.Now:yyyyMMdd-HHmmss}-{n++}";
-            File.Copy(filePath, backup, overwrite: false);
+
+            var text = File.ReadAllText(filePath);
+            text = Regex.Replace(text, @"(?i)(""(?:token|passphrase)""\s*:\s*"")[^""]*", "$1");
+            File.WriteAllText(backup, text);
+
+            try
+            {
+                var dir = Path.GetDirectoryName(filePath) ?? ".";
+                var name = Path.GetFileName(filePath) + ".bad-";
+                var old = Directory.EnumerateFiles(dir, name + "*")
+                    .OrderByDescending(p => Path.GetFileName(p), StringComparer.Ordinal)
+                    .Skip(5)
+                    .ToList();
+                foreach (var p in old) File.Delete(p);
+            }
+            catch { /* 清理失败不影响本次恢复 */ }
+
             return backup;
         }
         catch
@@ -242,19 +272,46 @@ public sealed class ConfigStore
         lock (_gate) { SaveLocked(_config); }
     }
 
+    /// <summary>把保存放到线程池：面板上的保存不再卡住 UI 线程，磁盘慢时也不冻结窗口。</summary>
+    public Task SaveAsync() => Task.Run(Save);
+
     /// <summary>原子地修改配置并落盘。</summary>
     public T Update<T>(Func<AppConfig, T> mutator)
     {
         lock (_gate)
         {
-            var result = mutator(_config);
-            SaveLocked(_config);
-            return result;
+            // 先留一份内存快照：写盘失败（磁盘满、文件被占用）时把内存值回滚，
+            // 否则界面显示已改、配置文件里还是旧值，下次重启又变回去。
+            var snapshot = JsonSerializer.Serialize(_config, JsonOptions);
+            try
+            {
+                var result = mutator(_config);
+                SaveLocked(_config);
+                return result;
+            }
+            catch
+            {
+                try
+                {
+                    var restored = JsonSerializer.Deserialize<AppConfig>(snapshot, JsonOptions);
+                    if (restored is not null) _config = restored;
+                }
+                catch { /* 连回滚都失败时保持原对象，至少把原始异常抛给调用方 */ }
+                throw;
+            }
         }
     }
 
     /// <summary>原子地修改配置并落盘（不需要返回值时用）。</summary>
     public void Mutate(Action<AppConfig> mutator) => Update(c => { mutator(c); return true; });
+
+    /// <summary>在线程池里修改并写盘，返回是否成功；异常由调用方提示。</summary>
+    public async Task<T> UpdateAsync<T>(Func<AppConfig, T> mutator)
+        => await Task.Run(() => Update(mutator)).ConfigureAwait(false);
+
+    /// <summary>在线程池里修改并写盘（不需要返回值时用）。</summary>
+    public Task MutateAsync(Action<AppConfig> mutator)
+        => UpdateAsync(c => { mutator(c); return true; });
 
     private void SaveLocked(AppConfig cfg)
     {

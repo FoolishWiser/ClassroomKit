@@ -92,12 +92,31 @@ public sealed class BoardReuseWatcher : IDisposable
         }
     }
 
+    private DateTime _autoSnoozeDate = DateTime.MinValue;
+    private int _autoSnoozeCount;
+
+    /// <summary>60 秒无操作自动关闭：按「稍后」处理，但同一目标每天最多自动顺延 3 次，之后当天不再提示。</summary>
+    private void AutoSnooze(BoardReuseTarget target)
+    {
+        var today = DateTime.Today;
+        if (_autoSnoozeDate != today) { _autoSnoozeDate = today; _autoSnoozeCount = 0; }
+        _autoSnoozeCount++;
+        if (_autoSnoozeCount >= 3)
+        {
+            _store.Save(_store.Current.Dismiss(target));
+            _log.Info($"续用提示已自动关闭 {_autoSnoozeCount} 次，今天不再提示：{target.Text}");
+            return;
+        }
+        _store.Save(_store.Current.Snooze(DateTimeOffset.Now.AddMinutes(10)));
+        _log.Info($"续用提示自动关闭，10 分钟后再提示（今天第 {_autoSnoozeCount} 次）");
+    }
+
     private bool Show(BoardReuseTarget target)
     {
         try
         {
             if (_window is not null) return false;
-            var window = new BoardReuseWindow(target, Reuse, Snooze, Dismiss);
+            var window = new BoardReuseWindow(target, Reuse, Snooze, Dismiss, AutoSnooze, boardOpen: true);
             window.Closed += (_, _) =>
             {
                 _window = null;

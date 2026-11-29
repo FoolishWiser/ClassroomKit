@@ -66,18 +66,16 @@ if (-not $cfg) {
     $token = $cfg.token
     $base = "http://127.0.0.1:$($cfg.port)"
 
-    # 拼 URL：path 自己可能带查询串（如 /api/logs?take=20），要把令牌接在后面
-    function Url([string]$path) {
-        if ($path.Contains("?")) { return "$base$($path)&t=$token" }
-        return "$base$($path)?t=$token"
-    }
+    # 令牌只放 X-Token 请求头：1.1.1 起服务端不再接受 URL 里的 ?t=（会进日志、Referer 和浏览器历史）。
+    $authHeaders = @{ "X-Token" = $token }
+    function Url([string]$path) { return "$base$path" }
 
     function Api([string]$path, [string]$method = "GET", $body = $null) {
         if ($body) {
-            return Invoke-RestMethod -Uri (Url $path) -Method $method -ContentType "application/json" `
+            return Invoke-RestMethod -Uri (Url $path) -Method $method -Headers $authHeaders -ContentType "application/json" `
                 -Body ([Text.Encoding]::UTF8.GetBytes(($body | ConvertTo-Json -Compress -Depth 5))) -TimeoutSec 10
         }
-        return Invoke-RestMethod -Uri (Url $path) -Method $method -TimeoutSec 10
+        return Invoke-RestMethod -Uri (Url $path) -Method $method -Headers $authHeaders -TimeoutSec 10
     }
 
     function State() { return Api "/api/state" }
@@ -89,7 +87,7 @@ if (-not $cfg) {
         $reqFile = Join-Path $env:TEMP "ck-request.json"
         $resFile = Join-Path $env:TEMP "ck-response.json"
         [IO.File]::WriteAllText($reqFile, $json, (New-Object Text.UTF8Encoding($false)))
-        $code = (& curl.exe -s -m $timeoutSec -X POST -H "Content-Type: application/json" -d "@$reqFile" -o $resFile -w "%{http_code}" (Url $path) 2>$null)
+        $code = (& curl.exe -s -m $timeoutSec -X POST -H "Content-Type: application/json" -H "X-Token: $token" -d "@$reqFile" -o $resFile -w "%{http_code}" (Url $path) 2>$null)
         $status = 0
         [void][int]::TryParse((($code -join "")).Trim(), [ref]$status)
         $body = ""
@@ -100,7 +98,7 @@ if (-not $cfg) {
     # 不抛异常的请求：返回 @{ Status; Body }，用来测 4xx/5xx 分支
     function ApiRaw([string]$path, [string]$method = "GET", $body = $null) {
         try {
-            $args2 = @{ Uri = (Url $path); Method = $method; TimeoutSec = 10; UseBasicParsing = $true }
+            $args2 = @{ Uri = (Url $path); Method = $method; Headers = $authHeaders; TimeoutSec = 10; UseBasicParsing = $true }
             if ($body) {
                 $args2.ContentType = "application/json"
                 $args2.Body = [Text.Encoding]::UTF8.GetBytes(($body | ConvertTo-Json -Compress -Depth 5))
@@ -157,7 +155,7 @@ if (-not $cfg) {
         catch { return @(($_.Exception.Response.StatusCode.value__ -eq 401), "code=$($_.Exception.Response.StatusCode.value__)") }
     }
     Test-Name "错令牌返回 401" {
-        try { Invoke-WebRequest -Uri "$base/api/state?t=deadbeef" -TimeoutSec 5 | Out-Null; return @($false, "居然成功了") }
+        try { Invoke-WebRequest -Uri "$base/api/state" -Headers @{ "X-Token" = "deadbeef" } -TimeoutSec 5 | Out-Null; return @($false, "居然成功了") }
         catch { return @(($_.Exception.Response.StatusCode.value__ -eq 401), "code=$($_.Exception.Response.StatusCode.value__)") }
     }
 
@@ -261,28 +259,48 @@ if (-not $cfg) {
     # ---------- 设置 ----------
     $origSsid = $cfg.hotspot.ssid
     $origTarget = $cfg.hotspot.targetClients
-    Test-Name "改 SSID 生效并落盘" {
-        $new = "CK-TEST-" + (Get-Random -Minimum 100 -Maximum 999)
-        Api "/api/settings" "POST" @{ ssid = $new; passphrase = $cfg.hotspot.passphrase; targetClients = $origTarget; allowWifiUplink = $false } | Out-Null
-        $s = State
-        $onDisk = (Get-Content $configPath -Raw | ConvertFrom-Json).hotspot.ssid
-        $ok = ($s.hotspot.ssid -eq $new -and $onDisk -eq $new)
-        Api "/api/settings" "POST" @{ ssid = $origSsid; passphrase = $cfg.hotspot.passphrase; targetClients = $origTarget; allowWifiUplink = $false } | Out-Null
-        return @($ok, "设 $new → 回读 $($s.hotspot.ssid) / 磁盘 $onDisk（已还原）")
-    }
-    Test-Name "非法设置被拒（密码太短）" {
-        try { Api "/api/settings" "POST" @{ passphrase = "123" } | Out-Null; return @($false, "居然接受了") }
-        catch { return @(($_.Exception.Response.StatusCode.value__ -eq 400), "code=$($_.Exception.Response.StatusCode.value__)") }
-    }
-    Test-Name "非法设置被拒（目标 0 台）" {
-        try { Api "/api/settings" "POST" @{ targetClients = 0 } | Out-Null; return @($false, "居然接受了") }
-        catch { return @(($_.Exception.Response.StatusCode.value__ -eq 400), "code=$($_.Exception.Response.StatusCode.value__)") }
+    $origAllowWifi = [bool]$cfg.hotspot.allowWifiUplink
+    try {
+        Test-Name "改 SSID 生效并落盘" {
+            $new = "CK-TEST-" + (Get-Random -Minimum 100 -Maximum 999)
+            Api "/api/settings" "POST" @{ ssid = $new; passphrase = $cfg.hotspot.passphrase; targetClients = $origTarget; allowWifiUplink = $origAllowWifi } | Out-Null
+            $s = State
+            $onDisk = (Get-Content $configPath -Raw | ConvertFrom-Json).hotspot.ssid
+            $ok = ($s.hotspot.ssid -eq $new -and $onDisk -eq $new)
+            Api "/api/settings" "POST" @{ ssid = $origSsid; passphrase = $cfg.hotspot.passphrase; targetClients = $origTarget; allowWifiUplink = $origAllowWifi } | Out-Null
+            return @($ok, "设 $new → 回读 $($s.hotspot.ssid) / 磁盘 $onDisk（已还原）")
+        }
+        Test-Name "非法设置被拒（密码太短）" {
+            try { Api "/api/settings" "POST" @{ passphrase = "123" } | Out-Null; return @($false, "居然接受了") }
+            catch { return @(($_.Exception.Response.StatusCode.value__ -eq 400), "code=$($_.Exception.Response.StatusCode.value__)") }
+        }
+        Test-Name "非法设置被拒（目标 0 台）" {
+            try { Api "/api/settings" "POST" @{ targetClients = 0 } | Out-Null; return @($false, "居然接受了") }
+            catch { return @(($_.Exception.Response.StatusCode.value__ -eq 400), "code=$($_.Exception.Response.StatusCode.value__)") }
+        }
+    } finally {
+        # 无论测试成功、失败还是中途抛错，都把 Wi-Fi 上行原值（含 false）还原回去，不能永久改掉验收机的上行策略。
+        try {
+            Api "/api/settings" "POST" @{ ssid = $origSsid; passphrase = $cfg.hotspot.passphrase; targetClients = $origTarget; allowWifiUplink = $origAllowWifi } | Out-Null
+        } catch {
+            Add-Result "还原热点设置" $false $_.Exception.Message
+        }
     }
 
     # ---------- 计划任务 / 进程 ----------
     Test-Name "登录自启任务已注册且指向本体" {
         $out = (& schtasks.exe /Query /TN "ClassroomKit-Agent" /XML 2>&1) -join "`n"
-        return @(($out -match "ClassroomKit.Agent.exe"), $(if ($out -match "LogonTrigger") { "登录触发" } else { "无 LogonTrigger?" }))
+        $expected = Join-Path ([Environment]::GetFolderPath("ProgramFiles")) "ClassroomKitClassroomKit.Agent.exe"
+        try {
+            [xml]$doc = $out
+            $command = ([string]$doc.Task.Actions.Exec.Command).Trim().Trim('"')
+            $arguments = [string]$doc.Task.Actions.Exec.Arguments
+            # 只比对 Command 的完整路径，不能只 match 文件名：任务可能还指向旧目录/旧副本。
+            $ok = ($command -ieq $expected) -and ($arguments -match "--show|--tray")
+            return @($ok, "Command=$command Arguments=$arguments")
+        } catch {
+            return @($false, "任务 XML 解析失败，无法确认指向 $expected")
+        }
     }
     Test-Name "守护进程在运行" {
         $p = Get-Process ClassroomKit.Agent -ErrorAction SilentlyContinue

@@ -39,11 +39,11 @@ public static class Probe
             ["currentSsid"] = SupportBundle.MaskName(snapshot.CurrentSsid),
             ["uplinkAvailable"] = snapshot.UplinkAvailable,
             ["uplinkIsWifi"] = snapshot.UplinkIsWifi,
-            ["uplinkName"] = snapshot.UplinkName,
+            ["uplinkName"] = SupportBundle.MaskName(snapshot.UplinkName),
             ["uplinkId"] = SupportBundle.MaskName(snapshot.UplinkId, 4),
             ["uplinkHasInternet"] = snapshot.UplinkHasInternet,
             ["uplinkReason"] = snapshot.UplinkReason,
-            ["uplinkMode"] = store.Current.Uplink.Mode,
+            ["uplinkMode"] = string.Equals(store.Current.Uplink.Mode, "auto", StringComparison.OrdinalIgnoreCase) ? "auto" : "fixed",
             ["uplinks"] = probe.Enumerate().Select(c => new
             {
                 Id = SupportBundle.MaskName(c.Id, 4),
@@ -136,11 +136,12 @@ public static class Probe
         {
             return System.Net.NetworkInformation.NetworkInterface.GetAllNetworkInterfaces()
                 .Where(n => n.NetworkInterfaceType == System.Net.NetworkInformation.NetworkInterfaceType.Wireless80211)
-                .Select(n => $"{n.Name}｜{n.Description}｜{n.OperationalStatus}")
+                .Select(n => $"{SupportBundle.MaskName(n.Name)}｜{SupportBundle.MaskName(n.Description)}｜{n.OperationalStatus}")
                 .ToArray();
         }
         catch
         {
+            // 读不到网卡也返回空表：探针本身不能因为诊断信息失败而崩。
             return Array.Empty<string>();
         }
     }

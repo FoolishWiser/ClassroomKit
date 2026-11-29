@@ -273,6 +273,19 @@
         </Setter>
     </Style>
 
+    <!-- 下拉框必须用自己 TargetType 的样式：把 TextBox 的 Style 套到 ComboBox 上会在 InitializeComponent 里直接抛 XamlParseException。 -->
+    <Style x:Key="InputCombo" TargetType="ComboBox">
+        <Setter Property="Background" Value="{DynamicResource ControlBackground}" />
+        <Setter Property="Foreground" Value="{DynamicResource TextPrimary}" />
+        <Setter Property="BorderBrush" Value="{DynamicResource ControlBorder}" />
+        <Setter Property="BorderThickness" Value="1" />
+        <Setter Property="Padding" Value="8,4" />
+        <Setter Property="MinHeight" Value="32" />
+        <Setter Property="FontSize" Value="13" />
+        <Setter Property="VerticalContentAlignment" Value="Center" />
+        <Setter Property="FocusVisualStyle" Value="{x:Null}" />
+    </Style>
+
     <!-- ============ 开关（Win11 40×20）与复选 ============ -->
     <Style x:Key="ToggleSwitch" TargetType="CheckBox">
         <Setter Property="Foreground" Value="{DynamicResource TextPrimary}" />

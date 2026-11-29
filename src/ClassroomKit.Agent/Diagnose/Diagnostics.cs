@@ -4,6 +4,7 @@ using ClassroomKit.Agent.Tasks;
 using ClassroomKit.Core.Config;
 using ClassroomKit.Core.Model;
 using ClassroomKit.Core.Lesson;
+using ClassroomKit.Core.Support;
 using ClassroomKit.Core.Update;
 
 namespace ClassroomKit.Agent.Diagnose;
@@ -36,12 +37,12 @@ public static class Diagnostics
         else if (snap.OperationalState is OperationalState.Off or OperationalState.Unknown)
             Add("hotspot", "热点", "warn", $"热点状态：{snap.OperationalState}", "等下一轮巡检，或点面板的「立即修复」");
         else
-            Add("hotspot", "热点", "ok", $"{snap.OperationalState}｜SSID {config.Hotspot.Ssid}｜在线 {snap.ClientCount}/{config.Hotspot.TargetClients}");
+            Add("hotspot", "热点", "ok", $"{snap.OperationalState}｜SSID {SupportBundle.MaskName(config.Hotspot.Ssid)}｜在线 {snap.ClientCount}/{config.Hotspot.TargetClients}");
 
         // 上行
         Add("uplink", "上行网卡", snap.UplinkAvailable ? "ok" : "fail",
             snap.UplinkAvailable
-                ? $"{snap.UplinkName ?? "未知"}（{(snap.UplinkIsWifi ? "Wi-Fi" : "有线")}）｜联网：{(snap.UplinkHasInternet ? "是" : "否")}"
+                ? $"{SupportBundle.MaskName(snap.UplinkName) ?? "未知"}（{(snap.UplinkIsWifi ? "Wi-Fi" : "有线")}）｜联网：{(snap.UplinkHasInternet ? "是" : "否")}"
                 : "没有找到可用的上行网卡：" + (snap.UplinkReason ?? "原因未知"),
             snap.UplinkAvailable ? null : "插好网线或连上学校 Wi-Fi，再点「立即修复」");
 
@@ -108,7 +109,7 @@ public static class Diagnostics
         // 配置默认值
         if (MachineDefaults.IsLegacy(config.Hotspot.Ssid, config.Hotspot.Passphrase))
             Add("legacy-ssid", "热点名还是旧默认值", "warn",
-                $"当前 SSID {config.Hotspot.Ssid} 是所有机器共用的旧默认值，容易和隔壁教室串台",
+                $"当前 SSID {SupportBundle.MaskName(config.Hotspot.Ssid)} 是所有机器共用的旧默认值，容易和隔壁教室串台",
                 "点面板「改用电脑名」，或 POST /api/action action=rename-ssid");
 
         var fail = checks.Count(c => c.status == "fail");

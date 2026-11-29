@@ -18,6 +18,9 @@ public sealed record BoardSaveResult(
     /// <summary>这次是否顺手把 ClassInX 拉起来了。</summary>
     public bool Launched { get; init; }
 
+    /// <summary>文件是否真的落盘（保存窗口没走完/失败时为 false）。</summary>
+    public bool Saved { get; init; }
+
     /// <summary>保存后是否完成了清屏（关闭 ClassInX 也算清屏）。</summary>
     public bool Cleared { get; init; }
 
@@ -64,8 +67,19 @@ public sealed class ClassInBoardSaver
     /// <param name="launchIfNeeded">null = 用配置里的 boardSave.launchIfNeeded。</param>
     public BoardSaveResult Save(bool closeAfterSave, bool? launchIfNeeded) => Save(closeAfterSave, launchIfNeeded, null);
 
+    /// <summary>当前正在跑的保存；退出/卸载超时时用它请求取消。</summary>
+    private static CancellationTokenSource? _currentSave;
+
+    /// <summary>请求取消正在进行的保存（关闭程序/卸载时用）。</summary>
+    public static void CancelCurrentSave()
+    {
+        try { _currentSave?.Cancel(); }
+        catch { /* 已经结束 */ }
+    }
+
     /// <param name="clearAfterSave">null = 用配置里的 boardSave.clearAfterSave。</param>
-    public BoardSaveResult Save(bool closeAfterSave, bool? launchIfNeeded, bool? clearAfterSave, string? clearKey = null)
+    public BoardSaveResult Save(bool closeAfterSave, bool? launchIfNeeded, bool? clearAfterSave, string? clearKey = null,
+        CancellationToken ct = default)
     {
         // 上一次保存如果被打断（窗口提前关闭、进程被杀），可能留下按住的 ALT / 鼠标键，
         // 那样整机键盘鼠标都会「像坏了」——开始前先清一次，结束时无论成败再清一次。
@@ -73,19 +87,28 @@ public sealed class ClassInBoardSaver
             return new BoardSaveResult(false, "正在保存上一份板书，请稍候再试", 0,
                 Array.Empty<string>(), Array.Empty<BoardSaveStep>());
 
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        _currentSave = linked;
         Input.ReleaseAllInputs();
         try
         {
-            return SaveCore(closeAfterSave, launchIfNeeded, clearAfterSave, clearKey);
+            return SaveCore(closeAfterSave, launchIfNeeded, clearAfterSave, clearKey, linked.Token);
+        }
+        catch (OperationCanceledException)
+        {
+            _log.Info("板书保存已取消");
+            return new BoardSaveResult(false, "板书保存已取消", 0, Array.Empty<string>(), Array.Empty<BoardSaveStep>());
         }
         finally
         {
+            if (ReferenceEquals(_currentSave, linked)) _currentSave = null;
             Input.ReleaseAllInputs();
             Interlocked.Exchange(ref _saving, 0);
         }
     }
 
-    private BoardSaveResult SaveCore(bool closeAfterSave, bool? launchIfNeeded, bool? clearAfterSave, string? clearKey = null)
+    private BoardSaveResult SaveCore(bool closeAfterSave, bool? launchIfNeeded, bool? clearAfterSave, string? clearKey,
+        CancellationToken ct)
     {
         var total = Stopwatch.StartNew();
         var steps = new List<BoardSaveStep>();
@@ -96,6 +119,13 @@ public sealed class ClassInBoardSaver
             _log.Info($"  · 板书保存步骤「{name}」@ {at} ms");
         }
 
+        // 所有等待都走这里：退出/自动保存超时时能在一个 sleep 周期内真正停下来。
+        void Pause(int ms)
+        {
+            if (ct.WaitHandle.WaitOne(ms)) throw new OperationCanceledException(ct);
+        }
+
+        ct.ThrowIfCancellationRequested();
         var startedAt = DateTime.Now.AddSeconds(-2);
         var (screenW, screenH) = WindowScanner.ScreenSize();
 
@@ -109,7 +139,7 @@ public sealed class ClassInBoardSaver
             if (restored > 0)
             {
                 Step($"还原最小化的 ClassInX（{restored} 个窗口）");
-                board = WaitFor(() => FindBoardWindow(screenW, screenH), 4000);
+                board = WaitFor(() => FindBoardWindow(screenW, screenH), 4000, ct);
                 if (board is not null) Step("板书窗口已还原");
             }
         }
@@ -148,7 +178,7 @@ public sealed class ClassInBoardSaver
                         total, steps, launched);
                 }
 
-                if (board is null) board = WaitFor(() => FindBoardWindow(screenW, screenH), timeoutSec * 1000);
+                if (board is null) board = WaitFor(() => FindBoardWindow(screenW, screenH), timeoutSec * 1000, ct);
             }
 
             if (board is null)
@@ -180,11 +210,11 @@ public sealed class ClassInBoardSaver
         Step("聚焦板书窗口");
 
         // 冷启动的 ClassInX 有时第一下 Ctrl+S 还在初始化里，按两次并给足等待时间。
-        var share = CtrlSAndWait(screenW, screenH, 6000, uiScale, out var notice);
+        var share = CtrlSAndWait(screenW, screenH, 6000, uiScale, out var notice, ct);
         if (share is null && notice is null)
         {
-            Thread.Sleep(400);
-            share = CtrlSAndWait(screenW, screenH, 4000, uiScale, out notice);
+            Pause(400);
+            share = CtrlSAndWait(screenW, screenH, 4000, uiScale, out notice, ct);
         }
 
         if (share is null && notice is not null)
@@ -227,7 +257,7 @@ public sealed class ClassInBoardSaver
 
         // 对话框可能只是弹出来但没拿到焦点，先切到前台，免得第一下点击被吞掉。
         Input.ForceForeground(share.Handle);
-        Thread.Sleep(150);
+        Pause(150);
 
         // ClassInX 会把「保存至本地」面板贴着鼠标/对话框往下弹。150% 缩放下对话框
         // 本身就有 672 高、底边已经超出屏幕，“保存”按钮和勾选框会贴到任务栏上，
@@ -245,9 +275,9 @@ public sealed class ClassInBoardSaver
         // 面板会按鼠标位置决定弹出方向：先移到对话框上方停一下再点图标，
         // 让面板尽量往上弹，避开任务栏和通知区。
         Input.MoveTo(share.X + share.Width / 2, share.Y + 28);
-        Thread.Sleep(300);
+        Pause(300);
         Input.Click(tile.X, tile.Y);
-        var panel = WaitForSavePanel(share, beforeWindows, tile);
+        var panel = WaitForSavePanel(share, beforeWindows, tile, ct);
         if (panel is null)
         {
             // 把现场留下来：窗口清单 + 对话框截图，下次看日志就能判断是慢、点偏了还是界面变了。
@@ -312,7 +342,7 @@ public sealed class ClassInBoardSaver
                 var ok = false;
                 for (var i = 0; i < 12; i++)
                 {
-                    Thread.Sleep(50);
+                    Pause(50);
                     if (Input.IsChecked(x, y)) { ok = true; break; }
                 }
 
@@ -344,7 +374,7 @@ public sealed class ClassInBoardSaver
         _log.Info($"板书保存诊断：点击保存 @ {saveX},{saveY}"
             + $"（视觉定位={located}，面板前台={Input.IsForeground(panel.Handle)}）");
         Input.ForceForeground(panel.Handle);
-        Thread.Sleep(120);
+        Pause(120);
         var clickAt = DateTime.Now.AddMilliseconds(-300);
         Input.Click(saveX, saveY);
 
@@ -354,14 +384,14 @@ public sealed class ClassInBoardSaver
         while (Environment.TickCount64 < clickDeadline)
         {
             if (NewFiles(clickAt).Count > 0 || WindowGone(panel)) break;
-            Thread.Sleep(60);
+            Pause(60);
         }
         if (NewFiles(clickAt).Count == 0 && !WindowGone(panel)
             && FindOverwriteDialog(shareScaleX, shareScaleY) is null)
         {
             _log.Warn("板书保存诊断：第一次点保存没有产生文件，补点一次");
             Input.ForceForeground(panel.Handle);
-            Thread.Sleep(150);
+            Pause(150);
             Input.Click(saveX, saveY);
         }
 
@@ -377,19 +407,19 @@ public sealed class ClassInBoardSaver
                 Input.Click(prompt.X + (int)Math.Round(_recipe.Overwrite.YesX * shareScaleX),
                     prompt.Y + (int)Math.Round(_recipe.Overwrite.YesY * shareScaleY));
                 confirmed++;
-                Thread.Sleep(40);
+                Pause(40);
                 continue;
             }
 
             files = NewFiles(startedAt);
             if (FilesComplete(files)) break;
-            Thread.Sleep(30);
+            Pause(30);
         }
         if (confirmed > 0) Step($"确认覆盖 {confirmed} 次");
 
         // ClassInX 会先建出 0 字节的 .pdf/.png/.edb，再把内容写进去；
         // 0.8.0 起必须等到 PDF 有 %PDF- 头并且都写完了才算成功，否则老师拿到的是 0 kB 的板书。
-        files = WaitFilesComplete(startedAt, TimeSpan.FromSeconds(15));
+        files = WaitFilesComplete(startedAt, TimeSpan.FromSeconds(15), ct);
         if (files.Count < 2)
         {
             var found = files.Count == 0 ? "没有发现新文件" : "只发现 " + string.Join("、", files.Select(Path.GetFileName));
@@ -407,12 +437,12 @@ public sealed class ClassInBoardSaver
         // ClassInX 点完「保存」后还会做收尾：有的版本先留在保存对话框里把 .edb/.png/.pdf 写完、
         // 锁释放掉，再自己把窗口收掉。文件非空不代表它已经放手；这时立刻结束进程，可能让最后
         // 一个文件只写了一半。所以先等这次定位到的保存窗口自然消失，再决定要不要关闭 ClassInX。
-        var windowsGone = WaitForSaveWindows(panel, share, 3000);
+        var windowsGone = WaitForSaveWindows(panel, share, 3000, ct);
         if (!windowsGone)
         {
             // 等不到自然关闭再替它关：发 WM_CLOSE 后继续等，确认窗口真的没了才继续。
             ClosePanels(panel, share);
-            windowsGone = WaitForSaveWindows(panel, share, 5000);
+            windowsGone = WaitForSaveWindows(panel, share, 5000, ct);
             Step(windowsGone ? "保存窗口已关闭" : "保存窗口仍未关闭");
         }
         else
@@ -429,7 +459,9 @@ public sealed class ClassInBoardSaver
                 // 窗口还在说明 ClassInX 还没放开文件。宁可留着它让老师手动关，也不在保存途中杀进程。
                 return new BoardSaveResult(true, $"板书已保存（{files.Count} 个文件），但保存窗口没有消失，已保留 ClassInX 未关闭", (int)total.ElapsedMilliseconds, files, steps)
                 {
-                    Launched = launched
+                    Launched = launched,
+                    Saved = true,
+                    ClearMessage = "保存窗口没有消失，未清屏"
                 };
             }
 
@@ -445,7 +477,9 @@ public sealed class ClassInBoardSaver
             {
                 return new BoardSaveResult(true, $"板书已保存（{files.Count} 个文件），但没能关闭 ClassInX", (int)total.ElapsedMilliseconds, files, steps)
                 {
-                    Launched = launched
+                    Launched = launched,
+                    Saved = true,
+                    ClearMessage = "没能关闭 ClassInX，未清屏"
                 };
             }
         }
@@ -476,6 +510,7 @@ public sealed class ClassInBoardSaver
         return new BoardSaveResult(true, $"板书已保存（{files.Count} 个文件，耗时 {total.ElapsedMilliseconds} ms）", (int)total.ElapsedMilliseconds, files, steps)
         {
             Launched = launched,
+            Saved = true,
             Cleared = cleared,
             ClearMessage = clearMessage
         };
@@ -551,13 +586,14 @@ public sealed class ClassInBoardSaver
     }
 
     /// <summary>按一次 Ctrl+S，然后等「保存和分享板书」对话框或小提示框出现。</summary>
-    private WindowInfo? CtrlSAndWait(int screenW, int screenH, int waitMs, double uiScale, out WindowInfo? notice)
+    private WindowInfo? CtrlSAndWait(int screenW, int screenH, int waitMs, double uiScale, out WindowInfo? notice,
+        CancellationToken ct = default)
     {
         // ClassInX 的面板位置跟着“按 Ctrl+S 时鼠标在哪”走。老师是从右下角托盘点的保存，
         // 指针停在屏幕底部，弹出的「保存和分享板书」对话框和「保存至本地」面板就一路贴到
         // 任务栏上，勾选框和保存按钮会被挡住。先把虚拟指针挪到屏幕上方，再按 Ctrl+S。
         Input.MoveTo(screenW / 2, Math.Max(72, screenH / 6));
-        Thread.Sleep(180);
+        WaitOrThrow(ct, 180);
         Input.SendCtrlS();
         notice = null;
         var deadline = Environment.TickCount64 + waitMs;
@@ -567,7 +603,7 @@ public sealed class ClassInBoardSaver
             if (share is not null) return share;
             notice = FindNoticeDialog(uiScale);
             if (notice is not null) return null;
-            Thread.Sleep(30);
+            WaitOrThrow(ct, 30);
         }
         return null;
     }
@@ -601,16 +637,40 @@ public sealed class ClassInBoardSaver
         }
     }
 
-    /// <summary>ClassInX 的小提示框（例如「黑板内容为空」）：宽 200–520、高 100–320 的可见小窗。</summary>
+    /// <summary>
+    /// ClassInX 的小提示框（例如「黑板内容为空」）：宽 200–520、高 100–320，
+    /// 并且标题/类名要像提示框。以前只按尺寸抓第一个，学生列表、资源库这种
+    /// 同样大小的窗口会被当成提示框，然后被盲点“确定”（报告 55）。
+    /// </summary>
     private static WindowInfo? FindNoticeDialog(double uiScale)
     {
         var minW = (int)Math.Round(200 * uiScale);
         var maxW = (int)Math.Round(520 * uiScale);
         var minH = (int)Math.Round(100 * uiScale);
         var maxH = (int)Math.Round(320 * uiScale);
-        return WindowScanner.Scan().FirstOrDefault(w =>
-            w.Visible && IsClassInProcess(w.ProcessName) &&
-            w.Width >= minW && w.Width <= maxW && w.Height >= minH && w.Height <= maxH);
+        var (screenW, screenH) = WindowScanner.ScreenSize();
+        return WindowScanner.Scan()
+            .Where(w => w.Visible && IsClassInProcess(w.ProcessName))
+            .Where(w => w.Width >= minW && w.Width <= maxW && w.Height >= minH && w.Height <= maxH)
+            .Where(w => !IsBoardTitle(w.Title))
+            .Where(w => w.Width < screenW * 0.9 || w.Height < screenH * 0.9)
+            .Where(w => NoticeScore(w) > 0)
+            .OrderByDescending(NoticeScore)
+            .FirstOrDefault();
+    }
+
+    /// <summary>提示框的标题/类名线索；没有线索的窗口一律不点（宁可只按 Escape）。</summary>
+    private static int NoticeScore(WindowInfo w)
+    {
+        var title = w.Title ?? "";
+        var cls = w.ClassName ?? "";
+        var score = 0;
+        if (title.Contains("提示", StringComparison.Ordinal)) score += 4;
+        if (title.Contains("确定", StringComparison.Ordinal)) score += 2;
+        if (title.Contains("ClassIn", StringComparison.OrdinalIgnoreCase)) score += 2;
+        if (cls.Contains("ClassIn", StringComparison.OrdinalIgnoreCase)) score += 2;
+        if (cls == "#32770") score += 1;
+        return score;
     }
 
     private WindowInfo? FindShareDialog(int screenW, int screenH)
@@ -626,7 +686,8 @@ public sealed class ClassInBoardSaver
     /// 2.5 秒还没出现就补点一次（第一次点击可能只是把对话框激活）。
     /// 面板尺寸按对话框的缩放比例推算；优先认“点完之后新出现”的窗口。
     /// </summary>
-    private WindowInfo? WaitForSavePanel(WindowInfo share, HashSet<long> before, (int X, int Y) tile)
+    private WindowInfo? WaitForSavePanel(WindowInfo share, HashSet<long> before, (int X, int Y) tile,
+        CancellationToken ct = default)
     {
         var (expectedW, expectedH) = _recipe.ExpectedPanel(share.Width, share.Height);
 
@@ -647,7 +708,7 @@ public sealed class ClassInBoardSaver
                     + $"先拍一张 {shot} 再补点一次");
                 Input.Click(tile.X, tile.Y);
             }
-            Thread.Sleep(120);
+            WaitOrThrow(ct, 120);
         }
 
         // 最后兜底：挑尺寸最接近预期的一个，不再随便抓第一个（那样会抓成登录卡片/弹层）。
@@ -887,20 +948,21 @@ public sealed class ClassInBoardSaver
         }
     }
 
-    private static T? WaitFor<T>(Func<T?> probe, int timeoutMs) where T : class
+    private static T? WaitFor<T>(Func<T?> probe, int timeoutMs, CancellationToken ct = default) where T : class
     {
         var deadline = DateTime.Now.AddMilliseconds(timeoutMs);
         while (DateTime.Now < deadline)
         {
+            ct.ThrowIfCancellationRequested();
             var value = probe();
             if (value is not null) return value;
-            Thread.Sleep(25);
+            WaitOrThrow(ct, 25);
         }
         return null;
     }
 
     /// <summary>等到三个文件都真的写完：PDF 必须有 %PDF- 头，其余文件至少非空。</summary>
-    private static List<string> WaitFilesComplete(DateTime since, TimeSpan timeout)
+    private static List<string> WaitFilesComplete(DateTime since, TimeSpan timeout, CancellationToken ct = default)
     {
         var deadline = DateTime.Now + timeout;
         var files = NewFiles(since);
@@ -928,7 +990,7 @@ public sealed class ClassInBoardSaver
             {
                 lastSignature = "";
             }
-            Thread.Sleep(100);
+            WaitOrThrow(ct, 100);
         }
         return files;
     }
@@ -984,15 +1046,23 @@ public sealed class ClassInBoardSaver
     }
 
     /// <summary>等到这次定位到的保存窗口真的消失（句柄销毁或不再可见），而不是只看文件大小。</summary>
-    private static bool WaitForSaveWindows(WindowInfo? panel, WindowInfo? share, int timeoutMs)
+    private static bool WaitForSaveWindows(WindowInfo? panel, WindowInfo? share, int timeoutMs,
+        CancellationToken ct = default)
     {
         var deadline = Environment.TickCount64 + timeoutMs;
         while (Environment.TickCount64 < deadline)
         {
             if (WindowGone(panel) && WindowGone(share)) return true;
-            Thread.Sleep(40);
+            WaitOrThrow(ct, 40);
         }
         return WindowGone(panel) && WindowGone(share);
+    }
+
+    /// <summary>可取消的 sleep：取消时抛 OperationCanceledException，让保存流程尽快收尾。</summary>
+    private static void WaitOrThrow(CancellationToken ct, int ms)
+    {
+        if (ms <= 0) { ct.ThrowIfCancellationRequested(); return; }
+        if (ct.WaitHandle.WaitOne(ms)) throw new OperationCanceledException(ct);
     }
 
     private static bool WindowGone(WindowInfo? window)

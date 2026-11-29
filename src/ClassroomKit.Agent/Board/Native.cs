@@ -91,4 +91,19 @@ internal static class Native
 
     [DllImport("user32.dll")]
     public static extern void keybd_event(byte vk, byte scan, uint flags, UIntPtr extra);
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct PointInfo
+    {
+        public int X;
+        public int Y;
+    }
+
+    public const uint GaRoot = 2;
+
+    [DllImport("user32.dll")]
+    public static extern IntPtr WindowFromPoint(PointInfo point);
+
+    [DllImport("user32.dll")]
+    public static extern IntPtr GetAncestor(IntPtr hWnd, uint flags);
 }

@@ -55,20 +55,33 @@ public static class InstallRunner
                 CreateNoWindow = true,
                 Arguments = $"/i \"{msiPath}\" /qn /norestart REBOOT=ReallySuppress /l*v \"{logFile}\""
             };
-            using var process = Process.Start(psi);
-            if (process is null) return (false, "无法启动 msiexec");
-            // 低带宽或大包时 10 分钟不够。超时也不杀进程树：msiexec 可能已进入事务回滚，
-            // 强杀会留下「待重启」的半个安装。让它继续跑，只如实报告。
-            if (!process.WaitForExit(1_800_000))
-                return (false, "msiexec 30 分钟仍未结束；它可能还在后台安装，请稍后重启确认，不要重复升级");
-
-            return process.ExitCode switch
+            // 1618 = 另一个安装正在进行（Windows Update、Office 等），等它结束再试；
+            // 以前直接当失败，升级请求就白丢了。
+            for (var attempt = 1; ; attempt++)
             {
-                0 => (true, "静默安装完成"),
-                1641 => (true, "静默安装完成（安装程序已请求重启）"),
-                3010 => (true, "静默安装完成（需要重启才能完全生效）"),
-                _ => (false, $"msiexec 退出码 {process.ExitCode}，详见 {logFile}")
-            };
+                using var process = Process.Start(psi);
+                if (process is null) return (false, "无法启动 msiexec");
+                // 低带宽或大包时 10 分钟不够。超时也不杀进程树：msiexec 可能已进入事务回滚，
+                // 强杀会留下「待重启」的半个安装。让它继续跑，只如实报告。
+                if (!process.WaitForExit(1_800_000))
+                    return (false, "msiexec 30 分钟仍未结束；它可能还在后台安装，请稍后重启确认，不要重复升级");
+
+                if (process.ExitCode == 1618 && attempt < 3)
+                {
+                    log.Warn($"另一个安装正在进行（1618），30 秒后重试（第 {attempt}/3 次）");
+                    Thread.Sleep(30_000);
+                    continue;
+                }
+
+                return process.ExitCode switch
+                {
+                    0 => (true, "静默安装完成"),
+                    1641 => (true, "静默安装完成（安装程序已请求重启）"),
+                    3010 => (true, "静默安装完成（需要重启才能完全生效）"),
+                    1618 => (false, "另一个安装正在进行（1618）；请等它结束后再从面板重试，升级包已保留"),
+                    _ => (false, $"msiexec 退出码 {process.ExitCode}，详见 {logFile}")
+                };
+            }
         }
         catch (Exception ex)
         {

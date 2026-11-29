@@ -239,6 +239,8 @@ public static class BoardFileName
         if (failed > 0)
         {
             // 有一个失败就整体回滚，避免同一份板书一半在科目文件夹、一半在根目录。
+            var rollbackFailed = 0;
+            var stuck = new List<string>();
             foreach (var pair in movedPairs.AsEnumerable().Reverse())
             {
                 try
@@ -246,11 +248,43 @@ public static class BoardFileName
                     if (File.Exists(pair.Target) && !File.Exists(pair.Source))
                         File.Move(pair.Target, pair.Source);
                 }
-                catch { /* 回滚失败就保留现状，至少不丢文件 */ }
+                catch
+                {
+                    // 回滚失败就保留现状，至少不丢文件；但要如实告诉调用方文件到底在哪
+                    rollbackFailed++;
+                    stuck.Add(Path.GetFileName(pair.Target));
+                }
             }
 
-            return new BoardMoveResult(list, 0, failed,
-                $"有 {failed} 个文件无法移入「{folder}」，已保留在原目录" + (firstError is null ? "" : $"（{firstError}）"));
+            // 按回滚后的真实位置重建结果，不能一律返回原路径（那个文件可能已经在科目文件夹里）。
+            var final = new List<string>(list.Count);
+            foreach (var file in list)
+            {
+                var pair = movedPairs.FirstOrDefault(p =>
+                    string.Equals(p.Source, file, StringComparison.OrdinalIgnoreCase));
+                if (pair.Target is null || string.Equals(pair.Target, file, StringComparison.OrdinalIgnoreCase))
+                {
+                    final.Add(file);
+                }
+                else if (File.Exists(file))
+                {
+                    final.Add(file);
+                }
+                else if (File.Exists(pair.Target))
+                {
+                    final.Add(pair.Target);
+                }
+                else
+                {
+                    final.Add(file);
+                }
+            }
+
+            var message = $"有 {failed} 个文件无法移入「{folder}」，已保留在原目录" +
+                          (firstError is null ? "" : $"（{firstError}）");
+            if (rollbackFailed > 0)
+                message += $"；其中 {rollbackFailed} 个文件回滚失败，仍在科目文件夹：{string.Join("、", stuck)}";
+            return new BoardMoveResult(final, 0, failed, message);
         }
 
         return new BoardMoveResult(result, movedPairs.Count, 0,

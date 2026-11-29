@@ -25,6 +25,7 @@ public enum UpdatePhase
     Downloading,
     Ready,
     Installing,
+    Installed,
     Failed
 }
 
@@ -40,6 +41,7 @@ public sealed record UpdateStatus
         UpdatePhase.Downloading => "正在下载安装包…",
         UpdatePhase.Ready => "安装包已下载，等待安装",
         UpdatePhase.Installing => Silent ? "正在后台静默安装（无需操作）…" : "正在安装，程序会短暂退出…",
+        UpdatePhase.Installed => "新版本已安装，正在重新启动…",
         UpdatePhase.Failed => "升级失败",
         _ => "未检查"
     };
@@ -254,7 +256,8 @@ public sealed class UpdateService
             _release = release;
             _checkedAt = DateTimeOffset.Now;
             // 同一个版本重复检查时别把已经下好的安装包路径丢掉，否则 Install() 会说「还没下载好」。
-            if (_installerPath is not null && !_installerPath.Contains(release.Version, StringComparison.OrdinalIgnoreCase))
+            // 只认安装包所在目录名 == 版本号：以前用 Contains 判断，1.1.1 的包会被 1.1.10 误当成同一个版本。
+            if (_installerPath is not null && !InstallerMatchesVersion(_installerPath, release.Version))
                 _installerPath = null;
             ApplyReleasePlugin(release);
 
@@ -417,7 +420,7 @@ public sealed class UpdateService
     {
         // 已经在装的时候再点一次会覆盖安装请求，护航任务与看门狗就对不上同一个 id 了。
         if (Status.Phase == UpdatePhase.Installing)
-            return (false, "已经在安装中，请等它结束（最多 20 分钟）");
+            return (false, "已经在安装中，请等它结束（通常几分钟，最长 45 分钟）");
 
         // 先把已经下载好的 ClassIsland 插件装上；插件失败只记状态，绝不阻断 MSI 升级
         MaybeApplyPlugin();
@@ -435,11 +438,37 @@ public sealed class UpdateService
         return InstallViaUac(path);
     }
 
+    /// <summary>安装包是否放在以该版本命名的目录下（update\&lt;版本&gt;\xxx.msi）。</summary>
+    private static bool InstallerMatchesVersion(string path, string version)
+    {
+        try
+        {
+            var dir = Path.GetFileName(Path.GetDirectoryName(path) ?? "");
+            return string.Equals(UpdateVersion.Normalize(dir), UpdateVersion.Normalize(version), StringComparison.OrdinalIgnoreCase);
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
     /// <summary>把安装请求投给护航任务，立刻返回；真正的 msiexec 由 SYSTEM 执行。</summary>
     private (bool Ok, string Message) QueueSilentInstall(string path)
     {
         var id = ServiceChannel.NewId();
-        ServiceChannel.Write(ServiceChannel.InstallRequestPath, new InstallRequest(id, path, DateTimeOffset.Now));
+        var version = _release?.Version ?? "";
+        var asset = _release is null ? null : ReleaseFeed.PickInstaller(_release);
+        var sha = asset?.Digest is { } digest && digest.StartsWith("sha256:", StringComparison.OrdinalIgnoreCase)
+            ? digest["sha256:".Length..].Trim().ToLowerInvariant()
+            : "";
+        if (version.Length == 0 || sha.Length != 64 || asset is null)
+        {
+            _log.Warn("安装包缺少版本或 sha256 摘要，拒绝投递静默安装请求");
+            Set(Status with { Phase = UpdatePhase.Failed, Silent = false, Error = "发布资产没有可用的 sha256 摘要，无法交给后台安装；请手动下载安装" });
+            return (false, "发布资产没有可用的 sha256 摘要，无法确认安装包完整，请手动下载安装");
+        }
+        ServiceChannel.Write(ServiceChannel.InstallRequestPath,
+            new InstallRequest(id, path, version, sha, asset.Name, DateTimeOffset.Now));
 
         // 尝试立刻叫醒护航任务（它是 SYSTEM 任务，普通权限多半叫不动，失败不算错）。
         var (woke, wakeMessage) = ScheduledTaskInstaller.RunServiceNow();
@@ -447,13 +476,62 @@ public sealed class UpdateService
         Set(Status with { Phase = UpdatePhase.Installing, Silent = true, Error = null });
         _log.Info($"已投递静默安装请求 {id}：{Path.GetFileName(path)}（{wakeMessage}）");
 
-        // 护航任务若一直没接手（任务被禁用之类），20 分钟后退回「可安装」，免得面板永远显示升级中。
+        // 安装结果不再靠固定等待猜：护航任务会把 install.status.json 写回来，
+        // 这里按请求 id 轮询它。20 分钟只提示「仍在安装」，45 分钟且请求还在才判定没接手。
         _ = Task.Run(async () =>
         {
-            await Task.Delay(TimeSpan.FromMinutes(20)).ConfigureAwait(false);
-            if (Status.Phase != UpdatePhase.Installing) return;
-            _log.Warn("静默安装 20 分钟没有完成，认为护航任务没有接手");
-            Set(Status with { Phase = UpdatePhase.Ready, Silent = false, Error = "护航任务没有接手安装，可再点一次升级" });
+            var started = DateTimeOffset.Now;
+            var warnedSlow = false;
+            while (true)
+            {
+                await Task.Delay(TimeSpan.FromSeconds(5)).ConfigureAwait(false);
+                if (Status.Phase != UpdatePhase.Installing) return;
+
+                InstallStatus? install = null;
+                try { install = ServiceChannel.Read<InstallStatus>(ServiceChannel.InstallStatusPath); }
+                catch (Exception ex) { _log.Warn("读取安装结果失败：" + ex.Message); }
+
+                if (install is not null && install.Id == id)
+                {
+                    if (install.Ok)
+                    {
+                        _log.Info("后台静默安装成功：" + install.Message);
+                        Set(Status with { Phase = UpdatePhase.Installed, Silent = true, Error = null, Progress = 100 });
+                    }
+                    else
+                    {
+                        _log.Warn("后台静默安装失败：" + install.Message);
+                        Set(Status with { Phase = UpdatePhase.Failed, Silent = false, Error = install.Message });
+                    }
+                    return;
+                }
+
+                var elapsed = DateTimeOffset.Now - started;
+                if (!warnedSlow && elapsed >= TimeSpan.FromMinutes(20))
+                {
+                    warnedSlow = true;
+                    _log.Warn("静默安装已进行 20 分钟，仍在等待护航任务");
+                    Set(Status with { Error = "安装已进行 20 分钟，仍在后台进行（最长会等到 45 分钟）；若一直没有结果，请重启电脑后确认版本" });
+                }
+
+                if (elapsed >= TimeSpan.FromMinutes(45))
+                {
+                    InstallRequest? still = null;
+                    try { still = ServiceChannel.Read<InstallRequest>(ServiceChannel.InstallRequestPath); }
+                    catch { /* 读不到就按已消费处理 */ }
+                    if (still is not null && still.Id == id)
+                    {
+                        _log.Warn("静默安装 45 分钟仍未完成，请求仍在，认为护航任务没有接手");
+                        Set(Status with { Phase = UpdatePhase.Ready, Silent = false, Error = "护航任务没有接手安装，可再点一次升级" });
+                    }
+                    else
+                    {
+                        _log.Warn("静默安装 45 分钟仍未写回结果，请求已被消费；不再判定失败");
+                        Set(Status with { Error = "安装请求已被接手，但 45 分钟没有写回结果；请重启电脑后确认版本" });
+                    }
+                    return;
+                }
+            }
         });
 
         var hint = woke ? "已交给后台护航任务，正在静默安装" : "已排队，护航任务会在下一次巡检（最多 5 分钟）接手";
@@ -477,7 +555,11 @@ public sealed class UpdateService
             Directory.CreateDirectory(Paths.LogDir);
             // 不再把 .cmd 写到用户可写的 ProgramData：那等于给普通用户一个「管理员会执行的脚本」，
             // 存在 TOCTOU 提权。直接以管理员重启受保护的自身 exe，由 --apply-update 完成安装。
-            var psi = new ProcessStartInfo(Paths.ExePath, $"--apply-update \"{path}\"")
+            // 把调用时的 sha256 一起带过去：提权期间包仍可能被换掉，管理员进程启动后要再核一遍。
+            string sha;
+            using (var stream = File.OpenRead(path))
+                sha = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(stream)).ToLowerInvariant();
+            var psi = new ProcessStartInfo(Paths.ExePath, $"--apply-update \"{path}\" --sha256 {sha}")
             {
                 UseShellExecute = true,
                 WindowStyle = ProcessWindowStyle.Hidden
@@ -1211,9 +1293,12 @@ public sealed class UpdateService
     {
         if (asset.Size <= 0) return false;
 
-        const long chunkSize = 8L * 1024 * 1024;
-        var parts = (int)Math.Min(8, Math.Max(1, (asset.Size + chunkSize - 1) / chunkSize));
+        // 分片数最多 16；分片大小按文件均分（不再固定 8 MB），否则大文件 8×8 MB 盖不满，
+        // 合并后大小永远不等于 asset.Size，白下一遍再回退单连接。
+        const long desiredChunk = 8L * 1024 * 1024;
+        var parts = (int)Math.Min(16, Math.Max(1, (asset.Size + desiredChunk - 1) / desiredChunk));
         if (parts < 2) return false;
+        var chunkSize = (asset.Size + parts - 1) / parts;
 
         var tempPaths = new string[parts];
         var lengths = new long[parts];
@@ -1221,7 +1306,7 @@ public sealed class UpdateService
         var lastReport = Environment.TickCount64;
         using var limit = new SemaphoreSlim(6);
 
-        _log.Info($"分段下载：{parts} 片 × 8 MB，6 路并发");
+        _log.Info($"分段下载：{parts} 片 × {Math.Round(chunkSize / 1024.0 / 1024.0, 1)} MB，6 路并发");
         try
         {
             var tasks = new Task[parts];
@@ -1309,10 +1394,11 @@ public sealed class UpdateService
     {
         // GitHub 的 digest 形如 "sha256:abcdef…"
         var colon = digest.IndexOf(':');
-        if (colon <= 0) return (true, "没有可校验的摘要");
+        if (colon <= 0) return (false, "摘要格式不支持，拒绝安装");
         var algorithm = digest[..colon].Trim().ToLowerInvariant();
         var expected = digest[(colon + 1)..].Trim().ToLowerInvariant();
-        if (algorithm != "sha256" || expected.Length != 64) return (true, "摘要格式不认识，跳过校验");
+        // 不认识的摘要格式不能当“通过”：那等于发布方随便写个 algorithm 就绕过校验。
+        if (algorithm != "sha256" || expected.Length != 64) return (false, "摘要格式不支持，拒绝安装");
 
         using var stream = File.OpenRead(filePath);
         var actual = Convert.ToHexString(SHA256.HashData(stream)).ToLowerInvariant();

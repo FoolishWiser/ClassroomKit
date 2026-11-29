@@ -159,15 +159,20 @@ public static class ScheduledTaskInstaller
             return (false, "当前没有已登录的桌面用户，跳过立即启动（下次登录会自动启动）");
 
         const string temp = "ClassroomKit-Agent-Start";
+        var xmlPath = Path.Combine(Path.GetTempPath(), $"classroomkit-start-{Guid.NewGuid():N}.xml");
         try
         {
-            var argument = showMain ? " --show" : trayOnly ? " --tray" : "";
-            var target = "\"" + exePath + "\"" + argument;
-            var create = Run("schtasks.exe",
-                $"/Create /TN \"{temp}\" /TR \"{target}\" /SC ONCE /ST 23:59 /RU \"{user}\" /IT /F");
+            var argument = showMain ? "--show" : trayOnly ? "--tray" : "";
+            var xml = ClassroomKit.Core.Startup.StartupTaskXml.Transient(exePath, argument, user);
+            File.WriteAllText(xmlPath, xml, Encoding.Unicode);
+
+            // /TR 在路径含空格时会被拆成「命令 + 参数」，这里必须用 /XML 把 Command 与 Arguments 分开。
+            var create = Run("schtasks.exe", $"/Create /TN \"{temp}\" /XML \"{xmlPath}\" /F");
             if (create.Code != 0) return (false, $"临时任务创建失败（{create.Code}）：{create.Output}");
 
             var run = Run("schtasks.exe", $"/Run /TN \"{temp}\"");
+            // 等进程真正起来再删任务：/Run 只是把任务排进队列，立刻删除有概率把刚排的这次运行一起取消。
+            Thread.Sleep(800);
             Run("schtasks.exe", $"/Delete /TN \"{temp}\" /F");
             return run.Code == 0
                 ? (true, $"已在 {user} 的桌面会话启动（{(showMain ? "主界面" : trayOnly ? "托盘" : "主界面")}）")
@@ -176,6 +181,10 @@ public static class ScheduledTaskInstaller
         catch (Exception ex)
         {
             return (false, $"启动失败：{ex.Message}");
+        }
+        finally
+        {
+            try { if (File.Exists(xmlPath)) File.Delete(xmlPath); } catch { }
         }
     }
 
@@ -319,15 +328,16 @@ public static class ScheduledTaskInstaller
     <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>
     <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>
     <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>
-    <AllowHardTerminate>true</AllowHardTerminate>
+    <AllowHardTerminate>false</AllowHardTerminate>
     <StartWhenAvailable>true</StartWhenAvailable>
     <RunOnlyIfNetworkAvailable>false</RunOnlyIfNetworkAvailable>
     <AllowStartOnDemand>true</AllowStartOnDemand>
     <Enabled>true</Enabled>
     <Hidden>true</Hidden>
     <RunOnlyIfIdle>false</RunOnlyIfIdle>
-    <!-- 护航任务要跑 msiexec（InstallRunner 最多等 10 分钟），任务自己的超时不能比它短，否则装到一半就被杀。 -->
-    <ExecutionTimeLimit>PT30M</ExecutionTimeLimit>
+    <!-- 护航任务要跑 msiexec（InstallRunner 最多等 30 分钟），任务自己的超时不能比它短，否则装到一半就被杀；
+         也不要允许硬终止：块安装（1618）重试期间被强杀会留下待回滚的事务。 -->
+    <ExecutionTimeLimit>PT2H</ExecutionTimeLimit>
     <Priority>5</Priority>
   </Settings>
   <Actions Context="Author">

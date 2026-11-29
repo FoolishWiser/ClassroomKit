@@ -195,13 +195,25 @@ public sealed class HotspotGuard
 
         if (!snap.UplinkAvailable)
         {
-            SetState(GuardState.WaitUplink, "上行未连接");
+            // 上行断了但热点还开着：学生会连在一个没有出口的网络上，
+            // 先关掉，等上行恢复再按策略重开（报告 52）。
+            if (snap.OperationalState == OperationalState.On)
+            {
+                await SafeAsync(() => _tethering.StopAsync(ct), "上行断开后关闭热点");
+                await RefreshSnapshotAsync(ct);
+            }
+            SetState(GuardState.WaitUplink, "上行已断开，热点已关闭");
             return;
         }
 
         if (snap.UplinkIsWifi && !cfg.AllowWifiUplink)
         {
-            SetState(GuardState.BlockedWifiUplink, "上行是 Wi-Fi，拒绝开热点");
+            if (snap.OperationalState == OperationalState.On)
+            {
+                await SafeAsync(() => _tethering.StopAsync(ct), "上行变成 Wi-Fi 后关闭热点");
+                await RefreshSnapshotAsync(ct);
+            }
+            SetState(GuardState.BlockedWifiUplink, "上行是 Wi-Fi，热点已关闭");
             return;
         }
 
@@ -508,6 +520,14 @@ public sealed class HotspotGuard
         LastRepairAt = now;
         LastRepairOk = false;
         RepairCount++;
+        // 上行是 Wi-Fi 时绝不能复位无线网卡：复位会先断开整机网络，而热点正是靠这块网卡上网，
+        // 断开后没有第二条上行可以连回来。只覆盖配置并重开热点。
+        if (resetAdapter && LastSnapshot?.UplinkIsWifi == true)
+        {
+            resetAdapter = false;
+            _log.Warn("上行是 Wi-Fi，不能复位无线网卡（会把整机网络断开），改为只重开热点");
+        }
+
         _log.Warn($"自我修复：{reason}（复位网卡：{(resetAdapter ? "是" : "否")}）");
 
         if (resetAdapter)
@@ -549,7 +569,7 @@ public sealed class HotspotGuard
         await RefreshSnapshotAsync(ct);
         LastRepairOk = on;
         LastRepairMessage = on
-            ? $"{reason}：已复位网卡并重开热点"
+            ? resetAdapter ? $"{reason}：已复位网卡并重开热点" : $"{reason}：上行是 Wi-Fi，未复位网卡，已重开热点"
             : $"{reason}：已发出重开，等待系统就绪";
         _log.Info("自我修复结果：" + LastRepairMessage);
 

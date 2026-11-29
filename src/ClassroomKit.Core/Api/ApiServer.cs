@@ -38,13 +38,12 @@ public sealed class ApiServer
 
     public string? Token => _config.Current.Token;
 
-    public Func<CancellationToken, Task<(bool Ok, string Message)>>? FixPeersAsync { get; set; }
+    /// <summary>fix-peers：force=true 表示调用方已确认可以断开当前在线设备。</summary>
+    public Func<bool, CancellationToken, Task<(bool Ok, string Message)>>? FixPeersAsync { get; set; }
     public Func<CancellationToken, Task<(bool Ok, string Message)>>? LaunchBcuAsync { get; set; }
     public Action? RequestExit { get; set; }
     public Func<object>? GetUplinks { get; set; }
     public Func<bool, (bool Ok, string Message)>? Uninstall { get; set; }
-    /// <summary>保存 ClassInX 板书（参数：保存后是否关闭 ClassInX）。</summary>
-    public Func<bool, bool, (bool Ok, string Message)>? SaveBoard { get; set; }
     /// <summary>冲突检测（参数：是否强制忽略冷却）。</summary>
     public Func<bool, (bool Ok, string Message)>? ConflictCheck { get; set; }
     /// <summary>板书/冲突相关状态。</summary>
@@ -77,7 +76,7 @@ public sealed class ApiServer
     /// <summary>清空课表状态（插件退出、课表被关掉）。</summary>
     public Action? ClearLesson { get; set; }
     /// <summary>保存板书并可选按上一节课改名（参数：保存后关闭、按课表改名、是否清屏）。</summary>
-    public Func<bool, bool, bool?, (bool Ok, string Message)>? SaveBoardNamed { get; set; }
+    public Func<bool, bool, bool?, BoardSaveOutcome>? SaveBoardNamed { get; set; }
     /// <summary>课后自动保存的当前状态（1.0.0 起）。</summary>
     public Func<BoardAutoSaveState>? GetBoardAutoSave { get; set; }
     /// <summary>课后自动保存动作：preview / cancel。</summary>
@@ -117,7 +116,8 @@ public sealed class ApiServer
     {
         var expected = Token;
         if (string.IsNullOrEmpty(expected)) return false;
-        var supplied = request.Header("X-Token") ?? request.QueryValue("t");
+        // 只认请求头：URL 里的令牌会进日志、Referer 和浏览器历史。
+        var supplied = request.Header("X-Token");
         if (string.IsNullOrEmpty(supplied)) return false;
         var a = Encoding.UTF8.GetBytes(expected);
         var b = Encoding.UTF8.GetBytes(supplied);
@@ -323,7 +323,8 @@ public sealed class ApiServer
             nextLessonIndex: Int(fields, "nextLessonIndex", 0),
             currentStartAt: Moment(fields, "currentStartAt"),
             currentEndAt: Moment(fields, "currentEndAt"),
-            nextEndAt: Moment(fields, "nextEndAt"));
+            nextEndAt: Moment(fields, "nextEndAt"),
+            ordinalReliable: !fields.ContainsKey("ordinalReliable") || Bool(fields, "ordinalReliable"));
     }
 
     private static bool IsOn(string text) => text is "1" or "true" or "on" or "yes";
@@ -408,7 +409,9 @@ public sealed class ApiServer
             case "fix-peers":
             {
                 if (FixPeersAsync is null) return HttpResponse.Text("not supported", 409);
-                var (ok, message) = await FixPeersAsync(ct);
+                var force = ReadFields(request).TryGetValue("force", out var fv) &&
+                            (fv is "1" or "true" or "on" or "yes");
+                var (ok, message) = await FixPeersAsync(force, ct);
                 _log.Info($"修复设备上限：{message}");
                 return HttpResponse.Json(JsonSerializer.Serialize(new { ok, action, message }, Json), ok ? 200 : 500);
             }
@@ -433,17 +436,19 @@ public sealed class ApiServer
 
             case "save-classin-board":
             {
-                if (SaveBoard is null) return HttpResponse.Text("not supported", 409);
+                if (SaveBoardNamed is null) return HttpResponse.Text("not supported", 409);
                 var close = _config.Current.BoardSave.CloseAfterSave;
                 var fields = ReadFields(request);
                 if (fields.TryGetValue("closeAfterSave", out var c))
                     close = c is "1" or "true" or "on" or "yes";
-                var launch = _config.Current.BoardSave.LaunchIfNeeded;
-                if (fields.TryGetValue("launchIfNeeded", out var l))
-                    launch = l is "1" or "true" or "on" or "yes";
-                var (ok, message) = SaveBoard(close, launch);
-                _log.Info($"保存 ClassInX 板书：{message}");
-                return HttpResponse.Json(JsonSerializer.Serialize(new { ok, action, message }, Json), ok ? 200 : 500);
+                var outcome = SaveBoardNamed(close, _config.Current.BoardSave.NameWithLesson, null);
+                _log.Info($"保存 ClassInX 板书：{outcome.Message}");
+                return HttpResponse.Json(JsonSerializer.Serialize(new
+                {
+                    ok = outcome.Ok, saved = outcome.Saved, cleared = outcome.Cleared,
+                    clearMessage = outcome.ClearMessage, archiveOk = outcome.ArchiveOk,
+                    action, message = outcome.Message
+                }, Json), outcome.Ok ? 200 : 500);
             }
 
             case "conflict-check":
@@ -586,7 +591,7 @@ public sealed class ApiServer
             case "board-save":
             {
                 var fields = ReadFields(request);
-                if (SaveBoardNamed is null && SaveBoard is null) return HttpResponse.Text("not supported", 409);
+                if (SaveBoardNamed is null) return HttpResponse.Text("not supported", 409);
 
                 var close = _config.Current.BoardSave.CloseAfterSave;
                 if (fields.TryGetValue("closeAfterSave", out var closeValue)) close = IsOn(closeValue);
@@ -597,11 +602,16 @@ public sealed class ApiServer
                 bool? clear = null;
                 if (fields.TryGetValue("clearAfterSave", out var clearValue)) clear = IsOn(clearValue);
 
-                var (ok, message) = SaveBoardNamed?.Invoke(close, named, clear) ?? SaveBoard!(close, false);
-                _log.Info($"保存 ClassInX 板书：{message}");
+                var outcome = SaveBoardNamed(close, named, clear);
+                _log.Info($"保存 ClassInX 板书：{outcome.Message}");
                 return HttpResponse.Json(
-                    JsonSerializer.Serialize(new { ok, action, closeAfterSave = close, nameWithLesson = named, message }, Json),
-                    ok ? 200 : 500);
+                    JsonSerializer.Serialize(new
+                    {
+                        ok = outcome.Ok, saved = outcome.Saved, cleared = outcome.Cleared,
+                        clearMessage = outcome.ClearMessage, archiveOk = outcome.ArchiveOk,
+                        action, closeAfterSave = close, nameWithLesson = named, message = outcome.Message
+                    }, Json),
+                    outcome.Ok ? 200 : 500);
             }
 
             case "board-config":

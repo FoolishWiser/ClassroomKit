@@ -271,6 +271,29 @@ internal static class Program
             Eq("23:00-06:00", new ConfigStore(custom).Current.Update.InstallWindow, "用户自己填的窗口不动");
         });
 
+        await Run("v9 → v10：只补 saveContinuous=false，不动用户已有设置", () =>
+        {
+            var path = TempFile("v9.json");
+            File.WriteAllText(path, "{ \"schemaVersion\": 9, \"lesson\": { \"enabled\": false, \"staleMinutes\": 15 }, \"boardSave\": { \"clearAfterSave\": true } }");
+            var store = new ConfigStore(path);
+            Eq(10, store.Current.SchemaVersion, "升到结构 10");
+            False(store.Current.Lesson.SaveContinuous, "连堂课间默认仍不保存");
+            False(store.Current.Lesson.Enabled, "用户关掉的自动保存保持关闭");
+            Eq(15, store.Current.Lesson.StaleMinutes, "用户改过的超时保留");
+            True(store.Current.BoardSave.ClearAfterSave, "清屏开关保持用户值");
+        });
+
+        await Run("v7 → v10：不再强制把四个旧开关改成 false", () =>
+        {
+            var path = TempFile("v7.json");
+            File.WriteAllText(path, "{ \"schemaVersion\": 7, \"boardSave\": { \"clearAfterSave\": true, \"reusePrompt\": true, \"includeLessonInName\": true, \"subjectFolders\": true } }");
+            var cfg = new ConfigStore(path).Current;
+            True(cfg.BoardSave.ClearAfterSave, "用户开着的清屏不能被迁移关掉");
+            True(cfg.BoardSave.ReusePrompt, "续用提示保持");
+            True(cfg.BoardSave.IncludeLessonInName, "节次保持");
+            True(cfg.BoardSave.SubjectFolders, "科目文件夹保持");
+        });
+
         await Run("已是新结构的配置不会被再次迁移", () =>
         {
             var path = TempFile("config.json");
@@ -544,10 +567,11 @@ internal static class Program
 
             f.Clock.Advance(61);
             await f.Guard.TickOnceAsync(Ct);
-            Eq(1, f.Fake.RestartAdapterCalls, "持续没外网应复位无线网卡");
-            Eq(1, f.Fake.StartCalls, "复位后重开热点");
+            Eq(0, f.Fake.RestartAdapterCalls, "上行是 Wi-Fi 时绝不能复位网卡（会断整机网络）");
+            Eq(1, f.Fake.StartCalls, "只重开热点");
             Eq(1, f.Guard.RepairCount, "修复计数");
             Contains(f.Guard.LastRepairMessage ?? "", "上行没有外网", "修复原因");
+            Contains(f.Guard.LastRepairMessage ?? "", "未复位网卡", "说明为什么没复位");
         });
 
         await Run("有线上行没有外网：只告警，不复位无线网卡", async () =>
@@ -584,7 +608,8 @@ internal static class Program
 
             f.Clock.Advance(121);
             await f.Guard.TickOnceAsync(Ct);
-            Eq(1, f.Fake.RestartAdapterCalls, "重新计时满 2 分钟再复位");
+            Eq(0, f.Fake.RestartAdapterCalls, "上行是 Wi-Fi 时只重开热点，不复位网卡");
+            Eq(1, f.Fake.StartCalls, "重新计时满 2 分钟再重开热点");
         });
     }
 
@@ -617,18 +642,26 @@ internal static class Program
             await using var server = new MiniHttpServer(port, api.HandleAsync, log);
             server.Start();
             using var http = new HttpClient { BaseAddress = new Uri($"http://127.0.0.1:{port}") };
+            http.DefaultRequestHeaders.Add("X-Token", token);
 
-            var health = await http.GetAsync($"/api/health?t={token}");
+            var health = await http.GetAsync("/api/health");
             Eq(200, (int)health.StatusCode, "健康检查状态码");
             Contains(await health.Content.ReadAsStringAsync(), "0.1.0-test", "健康检查版本号");
 
             Eq(404, (int)(await http.GetAsync("/")).StatusCode, "网页面板已移除：根路径应 404");
             Eq(404, (int)(await http.GetAsync("/index.html")).StatusCode, "静态首页应 404");
 
-            Eq(401, (int)(await http.GetAsync("/api/state")).StatusCode, "无令牌应 401");
-            Eq(401, (int)(await http.GetAsync("/api/state?t=wrong")).StatusCode, "错令牌应 401");
+            using (var bare = new HttpClient { BaseAddress = new Uri($"http://127.0.0.1:{port}") })
+                Eq(401, (int)(await bare.GetAsync("/api/state")).StatusCode, "无令牌应 401");
+            using (var wrongClient = new HttpClient { BaseAddress = new Uri($"http://127.0.0.1:{port}") })
+            {
+                wrongClient.DefaultRequestHeaders.Add("X-Token", "wrong");
+                Eq(401, (int)(await wrongClient.GetAsync("/api/state")).StatusCode, "错令牌应 401");
+                // 1.1.1 起只认请求头：URL 里的令牌不再放行（会进日志和浏览器历史）
+                Eq(401, (int)(await wrongClient.GetAsync($"/api/state?t={token}")).StatusCode, "URL 里的令牌应被忽略");
+            }
 
-            var state = await http.GetAsync($"/api/state?t={token}");
+            var state = await http.GetAsync("/api/state");
             var stateJson = await state.Content.ReadAsStringAsync();
             Eq(200, (int)state.StatusCode, "状态码");
             using (var doc = JsonDocument.Parse(stateJson))
@@ -640,10 +673,10 @@ internal static class Program
                 Eq(0, selfHeal.GetProperty("repairCount").GetInt32(), "还没修过");
             }
 
-            var logs = await http.GetAsync($"/api/logs?take=5&t={token}");
+            var logs = await http.GetAsync("/api/logs?take=5");
             Contains(await logs.Content.ReadAsStringAsync(), "测试日志二", "日志内容");
 
-            using (var stopReq = new HttpRequestMessage(HttpMethod.Post, $"/api/action?t={token}"))
+            using (var stopReq = new HttpRequestMessage(HttpMethod.Post, "/api/action"))
             {
                 stopReq.Content = new StringContent("action=stop", Encoding.UTF8, "application/x-www-form-urlencoded");
                 var stop = await http.SendAsync(stopReq);
@@ -654,27 +687,26 @@ internal static class Program
 
             using (var startReq = new HttpRequestMessage(HttpMethod.Post, "/api/action"))
             {
-                startReq.Headers.Add("X-Token", token);
-                startReq.Content = new StringContent("{\"action\":\"start\"}", Encoding.UTF8, "application/json");
+                 startReq.Content = new StringContent("{\"action\":\"start\"}", Encoding.UTF8, "application/json");
                 var start = await http.SendAsync(startReq);
                 Eq(200, (int)start.StatusCode, "JSON 动作状态码");
                 Eq("on", policy, "JSON 动作应传到守护");
             }
 
-            using (var noService = new HttpRequestMessage(HttpMethod.Post, $"/api/action?t={token}"))
+            using (var noService = new HttpRequestMessage(HttpMethod.Post, "/api/action"))
             {
                 noService.Content = new StringContent("{\"action\":\"install-service\"}", Encoding.UTF8, "application/json");
                 Eq(409, (int)(await http.SendAsync(noService)).StatusCode, "没接线时安装护航返回 409");
             }
 
-            using (var repair = new HttpRequestMessage(HttpMethod.Post, $"/api/action?t={token}"))
+            using (var repair = new HttpRequestMessage(HttpMethod.Post, "/api/action"))
             {
                 repair.Content = new StringContent("{\"action\":\"repair-network\"}", Encoding.UTF8, "application/json");
                 Eq(409, (int)(await http.SendAsync(repair)).StatusCode, "没接线时检查并修复返回 409");
             }
 
             api.RepairNetwork = _ => Task.FromResult((true, "已复位网卡并重开热点"));
-            using (var repair = new HttpRequestMessage(HttpMethod.Post, $"/api/action?t={token}"))
+            using (var repair = new HttpRequestMessage(HttpMethod.Post, "/api/action"))
             {
                 repair.Content = new StringContent("{\"action\":\"repair-network\"}", Encoding.UTF8, "application/json");
                 var reply = await http.SendAsync(repair);
@@ -683,7 +715,7 @@ internal static class Program
             }
 
             api.InstallService = () => (true, "护航任务已安装并运行");
-            using (var installReq = new HttpRequestMessage(HttpMethod.Post, $"/api/action?t={token}"))
+            using (var installReq = new HttpRequestMessage(HttpMethod.Post, "/api/action"))
             {
                 installReq.Content = new StringContent("{\"action\":\"install-service\"}", Encoding.UTF8, "application/json");
                 var install = await http.SendAsync(installReq);
@@ -717,7 +749,7 @@ internal static class Program
                 False(await bad.PingAsync(), "错令牌 Ping 失败");
             }
 
-            using (var badReq = new HttpRequestMessage(HttpMethod.Post, $"/api/action?t={token}"))
+            using (var badReq = new HttpRequestMessage(HttpMethod.Post, "/api/action"))
             {
                 badReq.Content = new StringContent("action=no-such-thing", Encoding.UTF8, "application/x-www-form-urlencoded");
                 var bad = await http.SendAsync(badReq);
@@ -725,7 +757,7 @@ internal static class Program
                 Contains(await bad.Content.ReadAsStringAsync(), "unknown action", "未知动作提示");
             }
 
-            using (var setReq = new HttpRequestMessage(HttpMethod.Post, $"/api/settings?t={token}"))
+            using (var setReq = new HttpRequestMessage(HttpMethod.Post, "/api/settings"))
             {
                 setReq.Content = new StringContent(
                     "{\"ssid\":\"LAB-2\",\"passphrase\":\"12345678\",\"targetClients\":12,\"allowWifiUplink\":true}",
@@ -737,7 +769,7 @@ internal static class Program
                 Eq(12, settings.TargetClients, "目标设备数");
             }
 
-            using (var badReq = new HttpRequestMessage(HttpMethod.Post, $"/api/settings?t={token}"))
+            using (var badReq = new HttpRequestMessage(HttpMethod.Post, "/api/settings"))
             {
                 badReq.Content = new StringContent(
                     "{\"ssid\":\"x\",\"passphrase\":\"123\"}", Encoding.UTF8, "application/json");

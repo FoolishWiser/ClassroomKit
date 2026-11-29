@@ -4,6 +4,7 @@ using ClassroomKit.Agent.Tasks;
 using ClassroomKit.Agent.Tethering;
 using ClassroomKit.Core.Logging;
 using ClassroomKit.Core.Model;
+using ClassroomKit.Core.Support;
 using ClassroomKit.Core.Config;
 
 namespace ClassroomKit.Agent.Shell;
@@ -37,54 +38,104 @@ internal static class MsiSetup
         try { File.AppendAllText(LogPath, $"{DateTime.Now:yyyy-MM-dd HH:mm:ss} {text}{Environment.NewLine}"); } catch { }
     }
 
-    /// <summary>安装后：建数据目录 → 生成配置（已有则保留）→ 放宽设备数上限 → 注册登录自启任务 → 尽量立刻启动。</summary>
-    public static int Install()
+    /// <summary>安装后：建数据目录 → 生成配置（已有则保留）→ 放宽设备数上限 → 注册任务 → 尽量立刻启动。</summary>
+    /// <param name="args">Program 传入的完整命令行；args[1] 是 WiX 的 CustomActionData（UILEVEL/INSTALLFOLDER/REINSTALL）。</param>
+    public static int Install(string[] args)
     {
+        var payload = args.Length > 1 ? string.Join(" ", args.Skip(1)) : "";
+        var data = ParseData(payload);
+        var uiLevel = int.TryParse(Get(data, "UILEVEL"), out var level) ? level : 5;
+        var reinstall = Get(data, "REINSTALL");
+        var installDir = Get(data, "INSTALLFOLDER");
+        var exePath = string.IsNullOrWhiteSpace(installDir) ? Paths.ExePath : Paths.ResolveExeIn(installDir);
+        var allowNoService = args.Any(a => string.Equals(a, "--allow-no-service", StringComparison.OrdinalIgnoreCase));
+
         Log("== ClassroomKit MSI 安装后配置 ==");
+        Log($"程序：{exePath}（UILevel={uiLevel}，REINSTALL={reinstall}）");
         try
         {
-        Directory.CreateDirectory(Paths.DataDir);
-        Directory.CreateDirectory(Paths.LogDir);
-        GrantUsersModify(Paths.DataDir);
-        Log($"数据目录：{Paths.DataDir}");
+            Directory.CreateDirectory(Paths.DataDir);
+            Directory.CreateDirectory(Paths.LogDir);
+            Directory.CreateDirectory(Paths.ServiceDir);
+            Directory.CreateDirectory(Paths.ServiceInboxDir);
+            Directory.CreateDirectory(Paths.InstallStagingDir);
 
-        var store = new ConfigStore(Paths.ConfigPath);
-        Log($"配置：{Paths.ConfigPath}（热点 {store.Current.Hotspot.Ssid}，目标 {store.Current.Hotspot.TargetClients} 台）");
+            // 先给数据目录常规权限，再单独收紧 service：/T 会继承下去，顺序反了会被重新放开。
+            GrantUsersModify(Paths.DataDir);
+            HardenServiceDirs();
+            Log($"数据目录：{Paths.DataDir}");
 
-        var peers = Math.Clamp(store.Current.Hotspot.RegistryPeers, 9, 64);
-        if (PeerLimit.Write(peers, out var msg))
-        {
-            Log(msg);
-            PeerLimit.RestartIcs();
-            Log("icssvc 已重启，新上限生效");
-        }
-        else
-        {
-            Log("警告：" + msg);
-        }
+            var store = new ConfigStore(Paths.ConfigPath);
+            Log($"配置：{Paths.ConfigPath}（热点 {SupportBundle.MaskName(store.Current.Hotspot.Ssid)}，目标 {store.Current.Hotspot.TargetClients} 台）");
 
-        var (taskOk, taskMsg) = ScheduledTaskInstaller.Install(Paths.ExePath);
-        Log(taskMsg);
+            var peers = Math.Clamp(store.Current.Hotspot.RegistryPeers, 9, 64);
+            if (PeerLimit.Write(peers, out var msg))
+            {
+                Log(msg);
+                PeerLimit.RestartIcs();
+                Log("icssvc 已重启，新上限生效");
+            }
+            else
+            {
+                Log("警告：" + msg);
+            }
 
-        // 护航任务：SYSTEM 身份、开机 1 分钟后与每 5 分钟醒一次，负责写 hosts 和静默升级。
-        var (svcOk, svcMsg) = ScheduledTaskInstaller.InstallService(Paths.ExePath);
-        Log(svcMsg + (svcOk ? "" : "（hosts 加速与静默升级需要它，请以管理员运行一次 ClassroomKit.Agent.exe --install-service）"));
+            // 这里必须用安装目录里的 exe：deferred 动作的 ProcessPath 是 %WINDIR%\Installer\MSI*.tmp，
+            // 任务一旦指向临时副本，升级后重启就不自启、护航也不跑（临时文件会被 Windows 清掉）。
+            var (taskOk, taskMsg) = ScheduledTaskInstaller.Install(exePath);
+            Log(taskMsg);
+            if (!taskOk)
+            {
+                Log("错误：登录自启任务注册失败，安装回滚（" + taskMsg + "）");
+                return 1603;
+            }
 
-        // 计划任务挂在「Users 组 + 登录触发」，只会在用户登录后、以用户身份启动（托盘图标才看得见）。
-        // MSI 的自定义动作跑在 Session 0，直接 /Run 会把进程拉进 Session 0（没托盘、没有交互桌面），
-        // 所以这里用「交互令牌临时任务」把它送进用户会话；没有已登录用户就等下次登录，不算错误。
-        // 首次安装：装完直接把主界面打开，老师能立刻看到向导；升级路径（InstallRunner）则只进托盘。
-        var (runOk, runMsg) = ScheduledTaskInstaller.StartInUserSession(Paths.ExePath, trayOnly: false, showMain: true);
-        Log(runOk ? "已请求立即启动：" + runMsg : "暂未启动（下次登录会自动启动）：" + runMsg);
+            var (svcOk, svcMsg) = ScheduledTaskInstaller.InstallService(exePath);
+            Log(svcMsg + (svcOk ? "" : "（hosts 加速与静默升级需要它，请以管理员运行一次 ClassroomKit.Agent.exe --install-service）"));
+            if (!svcOk && !allowNoService)
+            {
+                Log("错误：护航任务注册失败，安装回滚（" + svcMsg + "；确认不需要护航可加 --allow-no-service）");
+                return 1603;
+            }
 
-        Log("安装后配置完成");
-        return 0;
+            // 完整 UI 安装才把主界面弹出来；/qn、/qb、修复安装都不打扰老师。
+            // 计划任务挂在「Users 组 + 登录触发」，只会在用户登录后、以用户身份启动（托盘图标才看得见）。
+            var showMain = uiLevel >= 4 && string.IsNullOrEmpty(reinstall);
+            var (runOk, runMsg) = ScheduledTaskInstaller.StartInUserSession(exePath, trayOnly: !showMain, showMain: showMain);
+            Log(runOk ? "已请求立即启动：" + runMsg : "暂未启动（下次登录会自动启动）：" + runMsg);
+
+            Log("安装后配置完成");
+            return 0;
         }
         catch (Exception ex)
         {
             Log("安装后配置失败：" + ex);
             return 1603;
         }
+    }
+
+    private static Dictionary<string, string> ParseData(string payload)
+    {
+        var map = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var part in (payload ?? "").Split('|'))
+        {
+            var index = part.IndexOf('=');
+            if (index <= 0) continue;
+            map[part[..index].Trim()] = part[(index + 1)..].Trim().Trim('"');
+        }
+        return map;
+    }
+
+    private static string Get(Dictionary<string, string> data, string key)
+        => data.TryGetValue(key, out var value) ? value : "";
+
+    /// <summary>service 目录是 SYSTEM 的私有区：普通用户只能往 inbox 里丢请求，不能改心跳/安装脚本。</summary>
+    private static void HardenServiceDirs()
+    {
+        // Users 对 service 根只读：心跳与安装结果要读得到，但不能改（否则可以伪造「护航任务在跑」）。
+        RunIcacls($"\"{Paths.ServiceDir}\" /inheritance:r /grant:r *S-1-5-18:(OI)(CI)F *S-1-5-32-544:(OI)(CI)F *S-1-5-32-545:(OI)(CI)R", "service 目录");
+        RunIcacls($"\"{Paths.InstallStagingDir}\" /inheritance:r /grant:r *S-1-5-18:(OI)(CI)F *S-1-5-32-544:(OI)(CI)F", "安装暂存目录");
+        RunIcacls($"\"{Paths.ServiceInboxDir}\" /inheritance:r /grant:r *S-1-5-18:(OI)(CI)F *S-1-5-32-544:(OI)(CI)F *S-1-5-32-545:(OI)(CI)M", "请求入口");
     }
 
     /// <summary>卸载前：关热点 → 停掉其它实例（不含自己）→ 删计划任务 → 恢复 WifiMaxPeers → 清 BCU 目录。</summary>
@@ -239,10 +290,13 @@ internal static class MsiSetup
     }
 
     private static void GrantUsersModify(string dir)
+        => RunIcacls($"\"{dir}\" /grant *S-1-5-32-545:(OI)(CI)M /T", "数据目录");
+
+    private static bool RunIcacls(string arguments, string label)
     {
         try
         {
-            var psi = new ProcessStartInfo("icacls.exe", $"\"{dir}\" /grant *S-1-5-32-545:(OI)(CI)M /T")
+            var psi = new ProcessStartInfo("icacls.exe", arguments)
             {
                 UseShellExecute = false,
                 CreateNoWindow = true,
@@ -250,12 +304,26 @@ internal static class MsiSetup
                 RedirectStandardError = true
             };
             using var p = Process.Start(psi);
-            p?.WaitForExit(20000);
-            Log("已授权 Users 组可写（面板改设置、写日志都要用）");
+            if (p is null)
+            {
+                Log($"icacls 启动失败（{label}）");
+                return false;
+            }
+            var stdout = p.StandardOutput.ReadToEnd();
+            var stderr = p.StandardError.ReadToEnd();
+            p.WaitForExit(20000);
+            if (p.ExitCode == 0)
+            {
+                Log($"已设置权限：{label}");
+                return true;
+            }
+            Log($"设置权限失败（{label}，{p.ExitCode}）：{(string.IsNullOrWhiteSpace(stderr) ? stdout : stderr).Trim()}");
+            return false;
         }
         catch (Exception ex)
         {
-            Log("icacls 失败（面板可能无法保存设置）：" + ex.Message);
+            Log($"icacls 失败（{label}）：{ex.Message}");
+            return false;
         }
     }
 

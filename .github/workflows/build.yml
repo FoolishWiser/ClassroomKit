@@ -55,6 +55,10 @@ jobs:
           $text = $text -replace '<Version>[^<]+</Version>', "<Version>$v</Version>"
           Set-Content -Path $p -Value $text -NoNewline -Encoding UTF8
 
+      - name: XAML 样式类型检查
+        shell: pwsh
+        run: ./scripts/check-xaml-styles.ps1
+
       - name: 单元测试
         run: dotnet run --project tests/ClassroomKit.Tests/ClassroomKit.Tests.csproj -c Release
 

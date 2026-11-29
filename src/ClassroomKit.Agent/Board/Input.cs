@@ -96,6 +96,22 @@ public static class Input
 
     public static bool IsForeground(long handle) => Native.GetForegroundWindow() == new IntPtr(handle);
 
+    /// <summary>屏幕上这一点最上层的窗口是不是目标窗口（含它的子窗口）：用来判断点击会不会被挡住。</summary>
+    public static bool IsExposedAt(int x, int y, long handle)
+    {
+        try
+        {
+            var top = Native.WindowFromPoint(new Native.PointInfo { X = x, Y = y });
+            if (top == IntPtr.Zero) return false;
+            return Native.GetAncestor(top, Native.GaRoot) == new IntPtr(handle);
+        }
+        catch
+        {
+            // 无交互桌面 / 调用失败时宁可认为被挡住，也不要盲点
+            return false;
+        }
+    }
+
     public static void MoveTo(int x, int y) => Native.SetCursorPos(x, y);
 
     /// <summary>按住左键从一点拖到另一点（用来把 ClassInX 的对话框往上挪）。</summary>

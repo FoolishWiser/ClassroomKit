@@ -125,15 +125,30 @@ public sealed class MiniHttpServer : IAsyncDisposable
 
     private async Task HandleClientAsync(TcpClient client, CancellationToken ct)
     {
-        // 并发闸门：拿不到名额就直接关连接，把卡住的请求挡在进程外
+        using var _ = client;
+
+        // 并发闸门：拿不到名额就回 503 + Retry-After，再关连接。
+        // 以前直接 Dispose，调用方只看到连接被重置，分不清「忙」和「守护没起来」。
         if (!_clients.Wait(0))
         {
             _log.Debug($"并发连接已满（{MaxConcurrentClients}），拒绝新连接");
-            try { client.Dispose(); } catch { }
+            try
+            {
+                var payload = Encoding.UTF8.GetBytes("{\"ok\":false,\"error\":\"busy\",\"message\":\"请求太多，请 2 秒后重试\"}");
+                var head = Encoding.ASCII.GetBytes(
+                    "HTTP/1.1 503 Service Unavailable\r\n" +
+                    "Retry-After: 2\r\n" +
+                    "Content-Type: application/json; charset=utf-8\r\n" +
+                    $"Content-Length: {payload.Length}\r\n" +
+                    "Connection: close\r\n\r\n");
+                var stream = client.GetStream();
+                await stream.WriteAsync(head, ct).ConfigureAwait(false);
+                await stream.WriteAsync(payload, ct).ConfigureAwait(false);
+                await stream.FlushAsync(ct).ConfigureAwait(false);
+            }
+            catch { /* 对方已经走了，忽略 */ }
             return;
         }
-
-        using var _ = client;
         try
         {
             client.NoDelay = true;

@@ -29,6 +29,7 @@ public sealed class AgentRuntime : IDisposable
     private DateTimeOffset? _pauseUntil;
     private bool _enabledBeforePause;
     private string? _autoSaveSkipKey;
+    private CancellationTokenSource? _autoSaveCts;
 
     public AgentRuntime()
     {
@@ -47,7 +48,11 @@ public sealed class AgentRuntime : IDisposable
         Api.ApplyPolicy = SetPolicy;
         Api.ApplySettings = ApplySettings;
         // HTTP 入口不许弹 UAC：用户可能不在电脑前，安全桌面会把整台机器卡住
-        Api.FixPeersAsync = (ct) => Task.FromResult(Commands.FixPeersCore(Log, allowPrompt: false));
+        Api.FixPeersAsync = (force, ct) => Task.Run(() =>
+        {
+            var clients = Guard.ClientsKnown ? Guard.Clients.Count : -1;
+            return Commands.FixPeersCore(Log, allowPrompt: false, force: force, connectedClients: clients);
+        }, ct);
         Api.LaunchBcuAsync = (ct) => Task.FromResult(BcuLauncher.Launch(Config.Current.Bcu));
         Api.GetUplinks = UplinksDto;
 
@@ -85,7 +90,6 @@ public sealed class AgentRuntime : IDisposable
             () => Lesson.State().Snapshot?.CurrentSubject,
             SaveConflictSnooze);
 
-        Api.SaveBoard = SaveBoard;
         Api.SaveBoardNamed = SaveBoardNamed;
         Api.GetLesson = Lesson.Status;
         Api.AcceptLesson = Lesson.Accept;
@@ -376,6 +380,14 @@ public sealed class AgentRuntime : IDisposable
         if (!InstallWindow.IsOpen(cfg.InstallWindow, TimeOnly.FromDateTime(DateTime.Now))) return false;
         if (cfg.InstallWithClients) return true;
 
+        // 读不到在线设备时不能当成“一台都没有”：以前接口失败会返回空表，
+        // 自动升级就会在有人上课时直接开装（报告 51）。
+        if (!Guard.ClientsKnown)
+        {
+            Log.Info("在线设备数未知（读取失败），自动升级先推迟到能拿到准确列表");
+            return false;
+        }
+
         var clients = Guard.Clients.Count;
         if (clients > 0)
         {
@@ -384,6 +396,48 @@ public sealed class AgentRuntime : IDisposable
         }
 
         return true;
+    }
+
+    /// <summary>
+    /// 面板保存热点：先把新名称/密码真正应用到热点，再写配置；热点开着却没应用成功就不算保存。
+    /// </summary>
+    public async Task<(bool Ok, string Message)> ApplyHotspotSettingsAsync(string ssid, string passphrase, int targetClients, CancellationToken ct = default)
+    {
+        var current = Config.Current;
+        var effectivePassphrase = string.IsNullOrEmpty(passphrase) ? current.Hotspot.Passphrase : passphrase;
+        var applyNow = current.Hotspot.Enabled;
+
+        if (applyNow)
+        {
+            var applied = false;
+            try
+            {
+                applied = await Tethering.ConfigureAccessPointAsync(ssid, effectivePassphrase, ct).ConfigureAwait(false);
+            }
+            catch (Exception ex)
+            {
+                Log.Warn("应用热点配置异常：" + ex.Message);
+            }
+            if (!applied)
+                return (false, "热点没有接受新的名称/密码：" + (Tethering.LastError ?? "系统没有返回原因") + "；设置未保存");
+        }
+
+        try
+        {
+            await Config.MutateAsync(c =>
+            {
+                c.Hotspot.Ssid = ssid;
+                if (!string.IsNullOrEmpty(passphrase)) c.Hotspot.Passphrase = passphrase;
+                c.Hotspot.TargetClients = targetClients;
+            }).ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            return (false, (applyNow ? "热点已应用，但配置没能写盘：" : "配置没能写盘：") + ex.Message);
+        }
+
+        Log.Info(applyNow ? "热点名称/密码已应用并保存" : "热点设置已保存（热点未开启，下次启动生效）");
+        return (true, applyNow ? "热点设置已保存并生效" : "热点设置已保存，下次开启热点时生效");
     }
 
     public void SetPolicy(bool enabled)
@@ -441,7 +495,8 @@ public sealed class AgentRuntime : IDisposable
             c.Uplink.FallbackToLan = settings.FallbackToLan;
             return true;
         });
-        Log.Info($"设置已更新：SSID={settings.Ssid}｜目标 {settings.TargetClients} 台｜上行 {(uplinkChanged ? settings.UplinkMode : Config.Current.Uplink.Mode)}");
+        // 日志会被打进诊断包：SSID 与上行网卡名只写掩码，避免明文带走教室/机器信息。
+        Log.Info($"设置已更新：SSID={ClassroomKit.Core.Support.SupportBundle.MaskName(settings.Ssid)}｜目标 {settings.TargetClients} 台｜上行 {(uplinkChanged ? "已更改" : "不变")}");
 
         if (uplinkChanged)
         {
@@ -557,24 +612,6 @@ public sealed class AgentRuntime : IDisposable
         return (true, $"已按「{choice}」处理");
     }
 
-    private (bool Ok, string Message) SaveBoard(bool closeAfterSave, bool launchIfNeeded)
-    {
-        try
-        {
-            if (!Config.Current.BoardSave.Enabled)
-                return (false, "「保存 ClassInX 板书」已在配置里关闭");
-
-            var result = BoardSaver.Save(closeAfterSave, launchIfNeeded);
-            return (result.Ok, result.Message);
-        }
-        catch (Exception ex)
-        {
-            // 托盘菜单、HTTP、插件三个入口都走这里；异常必须变成提示，不能把整个进程带走。
-            Log.Error("保存板书异常：" + ex);
-            return (false, "保存板书异常：" + ex.Message);
-        }
-    }
-
     /// <summary>
     /// 课后自动保存巡检：每 1 秒看一次课表与空闲状态。
     /// 下课（或放学）后只 Arming 一次；15 秒无键鼠输入才真正保存，点击会打断并 10 秒后重试。
@@ -624,23 +661,40 @@ public sealed class AgentRuntime : IDisposable
                 }
 
                 var tick = AutoSave.Tick(now, LastInputMonitor.LastInputAt(), snapshot);
+
+                // 课表已经切换/已经上课/保存超时：把还在跑的保存也取消，别让它继续占着 ClassInX 和输入状态。
+                if (tick.State.Phase is BoardAutoSavePhases.Abandoned or BoardAutoSavePhases.Failed)
+                {
+                    try { _autoSaveCts?.Cancel(); } catch { /* 已经结束 */ }
+                }
+
                 if (tick.StartSave)
                 {
                     var generation = tick.Generation;
                     AutoSave.MarkSaving(generation);
+                    _autoSaveCts?.Dispose();
+                    var cts = CancellationTokenSource.CreateLinkedTokenSource(_cts.Token);
+                    _autoSaveCts = cts;
                     _ = Task.Run(() =>
                     {
                         try
                         {
-                            var (ok, message) = SaveBoardNamed(
+                            var outcome = SaveBoardNamed(
                                 Config.Current.BoardSave.CloseAfterSave,
-                                Config.Current.BoardSave.NameWithLesson);
-                            AutoSave.Complete(generation, ok, message);
+                                Config.Current.BoardSave.NameWithLesson,
+                                null,
+                                cts.Token);
+                            AutoSave.Complete(generation, outcome.Ok, outcome.Message);
                         }
                         catch (Exception ex)
                         {
                             Log.Error($"课后自动保存异常：{ex.Message}");
                             AutoSave.Complete(generation, false, "保存板书异常：" + ex.Message);
+                        }
+                        finally
+                        {
+                            if (ReferenceEquals(_autoSaveCts, cts)) _autoSaveCts = null;
+                            cts.Dispose();
                         }
                     });
                 }
@@ -726,78 +780,120 @@ public sealed class AgentRuntime : IDisposable
         }
     }
 
-    internal (bool Ok, string Message) SaveBoardNamed(bool closeAfterSave, bool nameWithLesson)
-        => SaveBoardNamed(closeAfterSave, nameWithLesson, null);
+    internal BoardSaveOutcome SaveBoardNamed(bool closeAfterSave, bool nameWithLesson)
+        => SaveBoardNamed(closeAfterSave, nameWithLesson, null, default);
 
-    internal (bool Ok, string Message) SaveBoardNamed(bool closeAfterSave, bool nameWithLesson, bool? clearAfterSave)
+    internal BoardSaveOutcome SaveBoardNamed(bool closeAfterSave, bool nameWithLesson, bool? clearAfterSave)
+        => SaveBoardNamed(closeAfterSave, nameWithLesson, clearAfterSave, default);
+
+    internal BoardSaveOutcome SaveBoardNamed(bool closeAfterSave, bool nameWithLesson, bool? clearAfterSave,
+        CancellationToken ct)
     {
         try
         {
-        var cfg = Config.Current.BoardSave;
-        if (!cfg.Enabled) return (false, "「保存 ClassInX 板书」已在配置里关闭");
+            var cfg = Config.Current.BoardSave;
+            if (!cfg.Enabled) return BoardSaveOutcome.Fail("「保存 ClassInX 板书」已在配置里关闭");
 
-        var result = BoardSaver.Save(closeAfterSave, null, clearAfterSave, cfg.ClearKey);
-        if (!result.Ok) return (false, result.Message);
+            // 连堂课间即使打开了「保存」，也绝不能清屏：下一节还要接着用这段板书。
+            var lesson = Lesson.State().Snapshot;
+            var continuous = lesson is { HasNext: true } &&
+                             lesson.State == LessonStates.Breaking &&
+                             SameSubject(lesson.NextSubject, lesson.PreviousSubject);
+            if (continuous) clearAfterSave = false;
+            var clearWanted = clearAfterSave ?? cfg.ClearAfterSave;
+            var clearLabel = continuous ? "连堂课间，未清屏" : "";
 
-        var now = DateTimeOffset.Now;
-        var lessonIndex = Lesson.State().Snapshot?.LessonIndex ?? 0;
-        var subject = Lesson.NameHint(now);
-        var files = result.Files;
-        var message = result.Message;
-        var renameFailed = 0;
-        var moveFailed = 0;
+            var result = BoardSaver.Save(closeAfterSave, null, clearAfterSave, cfg.ClearKey, ct);
+            if (!result.Saved)
+                return new BoardSaveOutcome(false, result.Message, false, result.Cleared, result.ClearMessage, false);
+            ct.ThrowIfCancellationRequested();
 
-        if (nameWithLesson && files.Count > 0)
-        {
-            var baseName = BoardFileName.Render(cfg.NameTemplate, subject, now, lessonIndex, cfg.IncludeLessonInName);
-            var rename = BoardFileName.ApplyTo(files, baseName);
-            files = rename.Files;
-            renameFailed = rename.Failed;
-            message += "｜" + rename.Message;
-            Log.Info($"板书改名：{baseName}｜成功 {rename.Renamed} 个｜失败 {rename.Failed} 个");
-        }
+            var now = DateTimeOffset.Now;
+            var lessonIndex = lesson?.LessonIndex ?? 0;
+            var subject = Lesson.NameHint(now);
+            var files = result.Files;
+            var message = result.Message;
+            var renameFailed = 0;
+            var moveFailed = 0;
+            var archiveOk = true;
 
-        if (cfg.SubjectFolders && files.Count > 0)
-        {
-            var move = BoardFileName.MoveToSubjectFolder(files, ClassInBoardSaver.SaveFolder, subject, true);
-            files = move.Files;
-            moveFailed = move.Failed;
-            message += "｜" + move.Message;
-            Log.Info($"板书归档：{BoardFileName.SubjectFolderName(subject)}｜成功 {move.Moved} 个｜失败 {move.Failed} 个");
-        }
-
-        if (!string.IsNullOrWhiteSpace(result.ClearMessage)) message += "｜" + result.ClearMessage;
-
-        if (files.Count > 0)
-        {
-            try
+            if (nameWithLesson && files.Count > 0)
             {
-                Archive.Add(new BoardRecord(
-                    now.ToString("yyyyMMddHHmmss") + "-" + Guid.NewGuid().ToString("N")[..6],
-                    subject ?? "",
-                    lessonIndex,
-                    now,
-                    Path.GetDirectoryName(files[0]) ?? ClassInBoardSaver.SaveFolder,
-                    files));
+                var baseName = BoardFileName.Render(cfg.NameTemplate, subject, now, lessonIndex, cfg.IncludeLessonInName);
+                var rename = BoardFileName.ApplyTo(files, baseName);
+                files = rename.Files;
+                renameFailed = rename.Failed;
+                message += "｜" + rename.Message;
+                Log.Info($"板书改名：{baseName}｜成功 {rename.Renamed} 个｜失败 {rename.Failed} 个");
             }
-            catch (Exception ex)
+
+            if (cfg.SubjectFolders && files.Count > 0)
             {
-                // 索引只影响历史和续用，不能把已经落盘的板书判成失败
-                Log.Warn("板书索引写入失败：" + ex.Message);
-                message += "｜板书已保存，但索引写入失败（续用历史可能不完整）";
+                var move = BoardFileName.MoveToSubjectFolder(files, ClassInBoardSaver.SaveFolder, subject, true);
+                files = move.Files;
+                moveFailed = move.Failed;
+                message += "｜" + move.Message;
+                Log.Info($"板书归档：{BoardFileName.SubjectFolderName(subject)}｜成功 {move.Moved} 个｜失败 {move.Failed} 个");
             }
+
+            var clearMessage = continuous ? clearLabel : result.ClearMessage;
+            if (!string.IsNullOrWhiteSpace(clearMessage)) message += "｜" + clearMessage;
+
+            // 回滚失败的文件可能已经不在原路径，不能把不存在的路径写进索引。
+            var missing = files.Where(f => !File.Exists(f)).ToList();
+            if (missing.Count > 0)
+            {
+                files = files.Where(File.Exists).ToList();
+                archiveOk = false;
+                message += "｜有 " + missing.Count + " 个文件已经不在原位置，未写入索引";
+                Log.Warn("板书索引跳过不存在的文件：" + string.Join("；", missing));
+            }
+
+            if (files.Count > 0)
+            {
+                try
+                {
+                    Archive.Add(new BoardRecord(
+                        now.ToString("yyyyMMddHHmmss") + "-" + Guid.NewGuid().ToString("N")[..6],
+                        subject ?? "",
+                        lessonIndex,
+                        now,
+                        Path.GetDirectoryName(files[0]) ?? ClassInBoardSaver.SaveFolder,
+                        files));
+                }
+                catch (Exception ex)
+                {
+                    // 索引只影响历史和续用，不能把已经落盘的板书判成失败
+                    Log.Warn("板书索引写入失败：" + ex.Message);
+                    archiveOk = false;
+                    message += "｜板书已保存，但索引写入失败（续用历史可能不完整）";
+                }
+            }
+
+            var ok = renameFailed == 0 && moveFailed == 0 && (!clearWanted || result.Cleared);
+            if (!ok && renameFailed + moveFailed > 0)
+                message = "板书已保存，但改名/归档没有全部完成：" + message;
+            else if (!ok && clearWanted && !result.Cleared)
+                message = "板书已保存，但清屏没有完成：" + message;
+
+            return new BoardSaveOutcome(ok, message, true, result.Cleared, clearMessage, archiveOk);
         }
-
-        if (renameFailed > 0 || moveFailed > 0)
-            return (false, "板书已保存，但改名/归档没有全部完成：" + message);
-
-        return (true, message);
+        catch (OperationCanceledException)
+        {
+            Log.Info("板书保存已取消（改名/归档未继续）");
+            return BoardSaveOutcome.Fail("板书保存已取消");
         }
         catch (Exception ex)
         {
             Log.Error("保存板书异常：" + ex);
-            return (false, "保存板书异常：" + ex.Message);
+            return BoardSaveOutcome.Fail("保存板书异常：" + ex.Message);
         }
+    }
+
+    private static bool SameSubject(string? a, string? b)
+    {
+        if (string.IsNullOrWhiteSpace(a) || string.IsNullOrWhiteSpace(b)) return false;
+        return string.Equals(a.Trim(), b.Trim(), StringComparison.OrdinalIgnoreCase);
     }
 
     /// <summary>面板“上行网卡”下拉框的数据：所有候选 + 当前选中 + 选择理由。</summary>

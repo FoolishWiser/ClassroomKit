@@ -116,8 +116,18 @@ public sealed class MainViewModel : ObservableObject, IDisposable
     private readonly List<UiLogLine> _allLogs = new();
     private volatile bool _refreshing;
     private bool _loadedOnce;
-    private bool _settingsDirty;
     private bool _live = true;
+
+    // 设置按面板分组记脏：保存维词时只清 lab，其它页没保存的编辑不会被刷新覆盖。
+    private const string DirtyHotspot = "hotspot";
+    private const string DirtyLesson = "lesson";
+    private const string DirtyWeici = "weici";
+    private const string DirtyUi = "ui";
+    private const string DirtyUpdate = "update";
+    private const string DirtyTray = "tray";
+    private const string DirtyAdvanced = "advanced";
+    private readonly HashSet<string> _dirtyGroups = new(StringComparer.Ordinal);
+    private bool _loadingEdits;
     private bool _onboardingVisible;
     private bool _onboardingPaused;
     private int _onboardingStep;
@@ -190,6 +200,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
     private int _editTargetClients = 8;
     private bool _editLessonEnabled = true;
     private bool _editOnlyWhenClassInBoard = true;
+    private bool _editLessonSaveContinuous;
     private bool _editNameWithLesson = true;
     private bool _editIncludeLessonInName = true;
     private bool _editSubjectFolders = true;
@@ -266,9 +277,11 @@ public sealed class MainViewModel : ObservableObject, IDisposable
 
         ToggleHotspotCommand = new RelayCommand(() => Run(() =>
         {
-            var enable = !_rt.Config.Current.Hotspot.Enabled;
+            // 按钮跟着实际状态走：配置里开着但热点没起来时，按钮显示“未开启”，
+            // 点一下是去启动，而不是把策略关掉（报告 50）。
+            var enable = !_hotspotOn;
             _rt.SetPolicy(enable);
-            return enable ? "已开启热点" : "已关闭热点";
+            return enable ? "正在开启热点" : "已关闭热点";
         }));
         PauseCommand = new RelayCommand(() =>
         {
@@ -285,10 +298,10 @@ public sealed class MainViewModel : ObservableObject, IDisposable
             _ = RefreshAsync(true);
         });
         RefreshCommand = new RelayCommand(() => { _ = RefreshAsync(true); });
-        SaveHotspotCommand = new RelayCommand(SaveHotspot);
-        SaveLessonCommand = new RelayCommand(SaveLesson);
-        SaveUiCommand = new RelayCommand(SaveUi);
-        SaveUpdateCommand = new RelayCommand(SaveUpdate);
+        SaveHotspotCommand = new RelayCommand(() => _ = SaveHotspotAsync());
+        SaveLessonCommand = new RelayCommand(() => _ = SaveLessonAsync());
+        SaveUiCommand = new RelayCommand(() => _ = SaveUiAsync());
+        SaveUpdateCommand = new RelayCommand(() => _ = SaveUpdateAsync());
         SaveBoardCommand = new RelayCommand(SaveBoardNow);
         SaveBoardNamedCommand = new RelayCommand(() => RunBackground(() => _rt.SaveBoardNamed(
             _rt.Config.Current.BoardSave.CloseAfterSave,
@@ -298,11 +311,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
 
         RunWeiciCommand = new RelayCommand(() => _ = RunWeiciAsync());
         CancelWeiciCommand = new RelayCommand(() => _weiciCts?.Cancel());
-        SaveWeiciCommand = new RelayCommand(() =>
-        {
-            SaveWeici();
-            Toast("维词设置已保存");
-        });
+        SaveWeiciCommand = new RelayCommand(() => { _ = SaveWeiciAndToastAsync(); });
         PreviewReuseCommand = new RelayCommand(PreviewReuse);
         OpenBoardRecordCommand = new RelayCommand(o => OpenBoardRecord(o as BoardRecord));
         PreviewAutoSaveCommand = new RelayCommand(() =>
@@ -395,11 +404,27 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         });
         ShowConnectionCardCommand = new RelayCommand(ShowConnectionCard);
         CloseConnectionCardCommand = new RelayCommand(CloseConnectionCard);
-        FixPeersCommand = new RelayCommand(() => RunAsync(async () =>
+        FixPeersCommand = new RelayCommand(() =>
         {
-            var (ok, msg) = await _rt.Api.FixPeersAsync!(CancellationToken.None);
-            return msg;
-        }));
+            var clients = _rt.Guard.ClientsKnown ? _rt.Guard.Clients.Count : -1;
+            if (clients != 0)
+            {
+                var who = clients > 0 ? $"当前有 {clients} 台设备连着热点。" : "当前在线设备数未知。";
+                if (!UiHost.Confirm("突破设备数限制",
+                        who + " 重启热点服务会把它们全部断开，大约半分钟才能恢复。\n\n现在继续吗？"))
+                {
+                    Toast("已取消，未重启热点服务");
+                    return;
+                }
+            }
+
+            RunAsync(() => Task.Run(() =>
+            {
+                var (_, msg) = ClassroomKit.Agent.Commands.FixPeersCore(
+                    _rt.Log, allowPrompt: true, force: true, connectedClients: clients);
+                return msg;
+            }));
+        });
         RenameToMachineCommand = new RelayCommand(() => Run(() =>
         {
             var name = MachineDefaults.DefaultSsid();
@@ -409,8 +434,8 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         DismissToastCommand = new RelayCommand(DismissToast);
         AddSubjectCommand = new RelayCommand(AddSubject);
         ClearSubjectSelectionCommand = new RelayCommand(ClearSubjectSelection);
-        SaveTrayCommand = new RelayCommand(SaveTray);
-        SaveHabitsCommand = new RelayCommand(SaveHabits);
+        SaveTrayCommand = new RelayCommand(() => _ = SaveTrayAsync());
+        SaveHabitsCommand = new RelayCommand(() => _ = SaveHabitsAsync());
         ConfirmHabitModeCommand = new RelayCommand(() =>
         {
             HabitConfirmVisible = false;
@@ -428,7 +453,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         {
             if (param is not HabitRow row) return;
             _habitEdits.RemoveAll(x => string.Equals(x.Subject, row.Subject, StringComparison.OrdinalIgnoreCase));
-            _settingsDirty = true;
+            MarkDirty(DirtyAdvanced);
             RebuildHabitRows(force: true);
             Toast($"已清除「{row.Subject}」的习惯设置，记得保存");
         });
@@ -534,9 +559,36 @@ public sealed class MainViewModel : ObservableObject, IDisposable
             }
             if (value == PageAbout) _ = RefreshStarsAsync(false);
             if (value is PageLesson or PageBoard) _ = RefreshBoardLibraryAsync();
-            var key = value;
-            _ = Task.Run(() => _rt.Config.Update(c => c.Ui.LastPage = key));
+            SchedulePageSave(value);
         }
+    }
+
+    private System.Windows.Threading.DispatcherTimer? _pageSaveTimer;
+    private string? _pendingPageKey;
+
+    /// <summary>
+    /// 切页写配置做 300ms 防抖：老师连着点几个页面时，不用每点一次就在 UI 线程整份写盘。
+    /// </summary>
+    private void SchedulePageSave(string key)
+    {
+        _pendingPageKey = key;
+        if (_pageSaveTimer is null)
+        {
+            _pageSaveTimer = new System.Windows.Threading.DispatcherTimer
+            {
+                Interval = TimeSpan.FromMilliseconds(300)
+            };
+            _pageSaveTimer.Tick += (_, _) =>
+            {
+                _pageSaveTimer!.Stop();
+                var pending = _pendingPageKey;
+                _pendingPageKey = null;
+                if (pending is not null) _ = Task.Run(() => _rt.Config.Update(c => c.Ui.LastPage = pending));
+            };
+        }
+
+        _pageSaveTimer.Stop();
+        _pageSaveTimer.Start();
     }
 
     public string PageTitle { get => _pageTitle; private set => Set(ref _pageTitle, value); }
@@ -800,6 +852,8 @@ public sealed class MainViewModel : ObservableObject, IDisposable
     public int EditTargetClients { get => _editTargetClients; set => SetDirty(ref _editTargetClients, value); }
     public bool EditLessonEnabled { get => _editLessonEnabled; set => SetDirty(ref _editLessonEnabled, value); }
     public bool EditOnlyWhenClassInBoard { get => _editOnlyWhenClassInBoard; set => SetDirty(ref _editOnlyWhenClassInBoard, value); }
+    /// <summary>连堂课间也保存（默认关；保存但不清屏）。</summary>
+    public bool EditLessonSaveContinuous { get => _editLessonSaveContinuous; set => SetDirty(ref _editLessonSaveContinuous, value); }
     public bool EditNameWithLesson { get => _editNameWithLesson; set => SetDirty(ref _editNameWithLesson, value); }
     public bool EditIncludeLessonInName { get => _editIncludeLessonInName; set => SetDirty(ref _editIncludeLessonInName, value); }
     public bool EditSubjectFolders { get => _editSubjectFolders; set => SetDirty(ref _editSubjectFolders, value); }
@@ -874,9 +928,38 @@ public sealed class MainViewModel : ObservableObject, IDisposable
     {
         if (EqualityComparer<T>.Default.Equals(field, value)) return;
         field = value;
-        _settingsDirty = true;
+        MarkDirty(DirtyGroupFor(name));
         Raise(name);
     }
+
+    /// <summary>编辑字段属于哪一组保存命令；默认放高级页，避免漏标导致刷新覆盖未保存内容。</summary>
+    private static string DirtyGroupFor(string? name) => name switch
+    {
+        nameof(EditSsid) or nameof(EditPassphrase) or nameof(EditTargetClients) => DirtyHotspot,
+        nameof(EditLessonEnabled) or nameof(EditOnlyWhenClassInBoard) or nameof(EditLessonSaveContinuous)
+            or nameof(EditNameWithLesson)
+            or nameof(EditIncludeLessonInName) or nameof(EditSubjectFolders) or nameof(EditClearAfterSave)
+            or nameof(EditReusePrompt) or nameof(EditNameTemplate) or nameof(EditClearKey)
+            or nameof(EditSkipBreakNames) => DirtyLesson,
+        nameof(EditWeiciAppPath) or nameof(EditWeiciPort) or nameof(EditWeiciFirstWord)
+            or nameof(EditWeiciLastWord) or nameof(EditWeiciPron) or nameof(EditWeiciLoop)
+            or nameof(EditWeiciDryRun) => DirtyWeici,
+        nameof(EditCloseToTray) or nameof(EditStartMinimized) or nameof(EditTheme) => DirtyUi,
+        nameof(EditAutoInstall) or nameof(EditCheckOnBoot) or nameof(EditInstallWindow)
+            or nameof(EditUpdatePlugin) => DirtyUpdate,
+        nameof(EditTraySaveKeepOpen) or nameof(EditTraySaveWithoutRename)
+            or nameof(EditTrayShowPreviewReminder) => DirtyTray,
+        _ => DirtyAdvanced
+    };
+
+    private void MarkDirty(string group)
+    {
+        if (_loadingEdits) return;
+        _dirtyGroups.Add(group);
+    }
+
+    private bool IsDirty(string group) => _dirtyGroups.Contains(group);
+    private void ClearDirty(string group) => _dirtyGroups.Remove(group);
 
     private async Task RefreshAsync(bool force)
     {
@@ -1044,54 +1127,88 @@ public sealed class MainViewModel : ObservableObject, IDisposable
 
     private void LoadEditFields()
     {
-        if (_settingsDirty) return;
         var c = _rt.Config.Current;
-        EditSsid = c.Hotspot.Ssid;
-        EditPassphrase = c.Hotspot.Passphrase;
-        EditTargetClients = c.Hotspot.TargetClients;
-        EditLessonEnabled = c.Lesson.Enabled;
-        EditOnlyWhenClassInBoard = c.Lesson.OnlyWhenClassInBoard;
-        EditNameWithLesson = c.BoardSave.NameWithLesson;
-        EditIncludeLessonInName = c.BoardSave.IncludeLessonInName;
-        EditSubjectFolders = c.BoardSave.SubjectFolders;
-        EditClearAfterSave = c.BoardSave.ClearAfterSave;
-        EditClearKey = c.BoardSave.ClearKey;
-        EditReusePrompt = c.BoardSave.ReusePrompt;
-
-        EditWeiciAppPath = c.Weici.AppPath;
-        EditWeiciPort = c.Weici.DebugPort;
-        EditWeiciFirstWord = c.Weici.FirstWord;
-        EditWeiciLastWord = c.Weici.LastWord;
-        EditWeiciPron = c.Weici.Pron;
-        EditWeiciLoop = c.Weici.Loop;
-        EditWeiciDryRun = c.Weici.DryRun;
-        EditNameTemplate = c.BoardSave.NameTemplate;
-        EditCloseToTray = c.Ui.CloseToTray;
-        EditStartMinimized = c.Ui.StartMinimized;
-        EditTheme = c.Ui.Theme;
-        EditAutoInstall = c.Update.AutoInstall;
-        EditCheckOnBoot = c.Update.CheckOnBoot;
-        EditInstallWindow = c.Update.InstallWindow;
-        EditUpdatePlugin = c.Update.UpdatePlugin;
-        EditTraySaveKeepOpen = c.Tray.SaveKeepOpen;
-        EditTraySaveWithoutRename = c.Tray.SaveWithoutRename;
-        EditTrayShowPreviewReminder = c.Tray.ShowPreviewReminder;
-        EditConflictEnabled = c.Conflict.Enabled;
-        EditIgnoreProcesses = string.Join("\n", c.Conflict.IgnoreProcesses ?? new List<string>());
+        _loadingEdits = true;
         _habitConfirmSuppress = true;
-        HabitConfirmVisible = false;
-        EditHabitsEnabled = c.Habits.Enabled;
-        _habitConfirmSuppress = false;
-        EditSkipBreakNames = string.Join("\n", c.Lesson.SkipBreakNames ?? new List<string>());
-        _habitEdits.Clear();
-        foreach (var rule in c.Habits.Rules)
-            _habitEdits.Add(new HabitRule { Subject = rule.Subject, App = rule.App, Understand = rule.Understand });
-        _editSubjects.Clear();
-        _editSubjects.AddRange(c.Lesson.Subjects ?? new List<string>());
+        try
+        {
+            if (!IsDirty(DirtyHotspot))
+            {
+                EditSsid = c.Hotspot.Ssid;
+                EditPassphrase = c.Hotspot.Passphrase;
+                EditTargetClients = c.Hotspot.TargetClients;
+            }
+
+            if (!IsDirty(DirtyLesson))
+            {
+                EditLessonEnabled = c.Lesson.Enabled;
+                EditOnlyWhenClassInBoard = c.Lesson.OnlyWhenClassInBoard;
+                EditLessonSaveContinuous = c.Lesson.SaveContinuous;
+                EditNameWithLesson = c.BoardSave.NameWithLesson;
+                EditIncludeLessonInName = c.BoardSave.IncludeLessonInName;
+                EditSubjectFolders = c.BoardSave.SubjectFolders;
+                EditClearAfterSave = c.BoardSave.ClearAfterSave;
+                EditClearKey = c.BoardSave.ClearKey;
+                EditReusePrompt = c.BoardSave.ReusePrompt;
+                EditNameTemplate = c.BoardSave.NameTemplate;
+                EditSkipBreakNames = string.Join("\n", c.Lesson.SkipBreakNames ?? new List<string>());
+                _editSubjects.Clear();
+                _editSubjects.AddRange(c.Lesson.Subjects ?? new List<string>());
+            }
+
+            if (!IsDirty(DirtyWeici))
+            {
+                EditWeiciAppPath = c.Weici.AppPath;
+                EditWeiciPort = c.Weici.DebugPort;
+                EditWeiciFirstWord = c.Weici.FirstWord;
+                EditWeiciLastWord = c.Weici.LastWord;
+                EditWeiciPron = c.Weici.Pron;
+                EditWeiciLoop = c.Weici.Loop;
+                EditWeiciDryRun = c.Weici.DryRun;
+            }
+
+            if (!IsDirty(DirtyUi))
+            {
+                EditCloseToTray = c.Ui.CloseToTray;
+                EditStartMinimized = c.Ui.StartMinimized;
+                EditTheme = c.Ui.Theme;
+            }
+
+            if (!IsDirty(DirtyUpdate))
+            {
+                EditAutoInstall = c.Update.AutoInstall;
+                EditCheckOnBoot = c.Update.CheckOnBoot;
+                EditInstallWindow = c.Update.InstallWindow;
+                EditUpdatePlugin = c.Update.UpdatePlugin;
+            }
+
+            if (!IsDirty(DirtyTray))
+            {
+                EditTraySaveKeepOpen = c.Tray.SaveKeepOpen;
+                EditTraySaveWithoutRename = c.Tray.SaveWithoutRename;
+                EditTrayShowPreviewReminder = c.Tray.ShowPreviewReminder;
+            }
+
+            if (!IsDirty(DirtyAdvanced))
+            {
+                EditConflictEnabled = c.Conflict.Enabled;
+                EditIgnoreProcesses = string.Join("\n", c.Conflict.IgnoreProcesses ?? new List<string>());
+                HabitConfirmVisible = false;
+                EditHabitsEnabled = c.Habits.Enabled;
+                _habitEdits.Clear();
+                foreach (var rule in c.Habits.Rules)
+                    _habitEdits.Add(new HabitRule { Subject = rule.Subject, App = rule.App, Understand = rule.Understand });
+            }
+        }
+        finally
+        {
+            _habitConfirmSuppress = false;
+            _loadingEdits = false;
+        }
+
         RebuildSubjectHint();
         SyncSubjects(Array.Empty<string>());
         RebuildHabitRows(force: true);
-        _settingsDirty = false;
     }
 
     private static readonly HttpClient StarsHttp = new() { Timeout = TimeSpan.FromSeconds(8) };
@@ -1120,7 +1237,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         }
     }
 
-    private void SaveHotspot()
+    private async Task SaveHotspotAsync()
     {
         // 先校验再落盘：以前空名/超长名/短密码也会提示「已保存」，实际热点并未生效。
         var ssid = string.IsNullOrWhiteSpace(EditSsid) ? MachineDefaults.DefaultSsid() : EditSsid.Trim();
@@ -1142,102 +1259,164 @@ public sealed class MainViewModel : ObservableObject, IDisposable
             return;
         }
 
-        _rt.Config.Mutate(c =>
+        var targetClients = Math.Clamp(EditTargetClients, 1, 32);
+        var (ok, message) = await _rt.ApplyHotspotSettingsAsync(ssid, passphrase, targetClients);
+        if (!ok)
         {
-            c.Hotspot.Ssid = ssid;
-            if (passphrase.Length > 0) c.Hotspot.Passphrase = passphrase;
-            c.Hotspot.TargetClients = Math.Clamp(EditTargetClients, 1, 32);
-        });
-        _settingsDirty = false;
-        Toast("热点设置已保存，下一轮巡检生效");
+            Toast(message, error: true);
+            _rt.Log.Warn("保存热点设置失败：" + message);
+            return;
+        }
+
+        ClearDirty(DirtyHotspot);
+        Toast(message);
         _ = RefreshAsync(true);
     }
 
-    private void SaveLesson()
+    private async Task SaveLessonAsync()
     {
-        _rt.Config.Mutate(c =>
+        var nameTemplate = string.IsNullOrWhiteSpace(EditNameTemplate) ? BoardFileName.DefaultTemplate : EditNameTemplate.Trim();
+        var subjects = LessonSubjects.Normalize(_editSubjects);
+        var skipBreaks = LessonSubjects.Normalize(SplitProcessList(EditSkipBreakNames));
+        try
         {
-            c.Lesson.Enabled = EditLessonEnabled;
-            c.Lesson.OnlyWhenClassInBoard = EditOnlyWhenClassInBoard;
-            c.BoardSave.NameWithLesson = EditNameWithLesson;
-            c.BoardSave.NameTemplate = string.IsNullOrWhiteSpace(EditNameTemplate) ? BoardFileName.DefaultTemplate : EditNameTemplate.Trim();
-            c.BoardSave.IncludeLessonInName = EditIncludeLessonInName;
-            c.BoardSave.SubjectFolders = EditSubjectFolders;
-            c.BoardSave.ClearAfterSave = EditClearAfterSave;
-            c.BoardSave.ClearKey = EditClearKey;
-            c.BoardSave.ReusePrompt = EditReusePrompt;
-            c.BoardSave.Normalize();
+            await _rt.Config.MutateAsync(c =>
+            {
+                c.Lesson.Enabled = EditLessonEnabled;
+                c.Lesson.OnlyWhenClassInBoard = EditOnlyWhenClassInBoard;
+                c.Lesson.SaveContinuous = EditLessonSaveContinuous;
+                c.BoardSave.NameWithLesson = EditNameWithLesson;
+                c.BoardSave.NameTemplate = nameTemplate;
+                c.BoardSave.IncludeLessonInName = EditIncludeLessonInName;
+                c.BoardSave.SubjectFolders = EditSubjectFolders;
+                c.BoardSave.ClearAfterSave = EditClearAfterSave;
+                c.BoardSave.ClearKey = EditClearKey;
+                c.BoardSave.ReusePrompt = EditReusePrompt;
+                c.BoardSave.Normalize();
 
-            c.Lesson.Subjects = LessonSubjects.Normalize(_editSubjects);
-            c.Lesson.SkipBreakNames = LessonSubjects.Normalize(SplitProcessList(EditSkipBreakNames));
-            c.Lesson.Normalize();
-        });
-        _settingsDirty = false;
+                c.Lesson.Subjects = subjects;
+                c.Lesson.SkipBreakNames = skipBreaks;
+                c.Lesson.Normalize();
+            });
+        }
+        catch (Exception ex)
+        {
+            SaveFailed(ex);
+            return;
+        }
+        ClearDirty(DirtyLesson);
         Toast("课表与板书设置已保存");
         _ = RefreshAsync(true);
     }
 
-    private void SaveUi()
+    private async Task SaveUiAsync()
     {
-        _rt.Config.Mutate(c =>
+        try
         {
-            c.Ui.CloseToTray = EditCloseToTray;
-            c.Ui.StartMinimized = EditStartMinimized;
-            c.Ui.Theme = EditTheme;
-            c.Ui.Normalize();
-        });
-        _settingsDirty = false;
+            await _rt.Config.MutateAsync(c =>
+            {
+                c.Ui.CloseToTray = EditCloseToTray;
+                c.Ui.StartMinimized = EditStartMinimized;
+                c.Ui.Theme = EditTheme;
+                c.Ui.Normalize();
+            });
+        }
+        catch (Exception ex)
+        {
+            SaveFailed(ex);
+            return;
+        }
+        ClearDirty(DirtyUi);
         UiHost.ApplyThemeFromConfig();
         Toast("界面设置已保存");
         _ = RefreshAsync(true);
     }
 
-    private void SaveUpdate()
+    private async Task SaveUpdateAsync()
     {
-        _rt.Config.Mutate(c =>
+        var window = EditInstallWindow ?? "";
+        try
         {
-            c.Update.AutoInstall = EditAutoInstall;
-            c.Update.CheckOnBoot = EditCheckOnBoot;
-            c.Update.InstallWindow = EditInstallWindow ?? "";
-            c.Update.UpdatePlugin = EditUpdatePlugin;
-        });
-        _settingsDirty = false;
+            await _rt.Config.MutateAsync(c =>
+            {
+                c.Update.AutoInstall = EditAutoInstall;
+                c.Update.CheckOnBoot = EditCheckOnBoot;
+                c.Update.InstallWindow = window;
+                c.Update.UpdatePlugin = EditUpdatePlugin;
+            });
+        }
+        catch (Exception ex)
+        {
+            SaveFailed(ex);
+            return;
+        }
+        ClearDirty(DirtyUpdate);
         Toast("升级设置已保存");
         _ = RefreshAsync(true);
     }
 
-    private void SaveTray()
+    private async Task SaveTrayAsync()
     {
-        _rt.Config.Mutate(c =>
+        var keepOpen = EditTraySaveKeepOpen;
+        var withoutRename = EditTraySaveWithoutRename;
+        var preview = EditTrayShowPreviewReminder;
+        try
         {
-            c.Tray.SaveKeepOpen = EditTraySaveKeepOpen;
-            c.Tray.SaveWithoutRename = EditTraySaveWithoutRename;
-            c.Tray.ShowPreviewReminder = EditTrayShowPreviewReminder;
-        });
-        _settingsDirty = false;
+            await _rt.Config.MutateAsync(c =>
+            {
+                c.Tray.SaveKeepOpen = keepOpen;
+                c.Tray.SaveWithoutRename = withoutRename;
+                c.Tray.ShowPreviewReminder = preview;
+            });
+        }
+        catch (Exception ex)
+        {
+            SaveFailed(ex);
+            return;
+        }
+        ClearDirty(DirtyTray);
         Toast("托盘菜单已保存，下次打开菜单生效");
         _ = RefreshAsync(true);
     }
 
-    private void SaveHabits()
+    private async Task SaveHabitsAsync()
     {
-        _rt.Config.Mutate(c =>
+        var enabled = EditHabitsEnabled;
+        var conflictEnabled = EditConflictEnabled;
+        var rules = _habitEdits
+            .Select(x => new HabitRule { Subject = x.Subject, App = x.App, Understand = x.Understand })
+            .ToList();
+        var ignore = SplitProcessList(EditIgnoreProcesses);
+        try
         {
-            c.Habits.Enabled = EditHabitsEnabled;
-            c.Habits.Rules = _habitEdits
-                .Select(x => new HabitRule { Subject = x.Subject, App = x.App, Understand = x.Understand })
-                .ToList();
-            c.Habits.Normalize();
-            c.Conflict.Enabled = EditConflictEnabled;
-            c.Conflict.IgnoreProcesses = SplitProcessList(EditIgnoreProcesses);
-        });
+            await _rt.Config.MutateAsync(c =>
+            {
+                c.Habits.Enabled = enabled;
+                c.Habits.Rules = rules;
+                c.Habits.Normalize();
+                c.Conflict.Enabled = conflictEnabled;
+                c.Conflict.IgnoreProcesses = ignore;
+            });
+        }
+        catch (Exception ex)
+        {
+            SaveFailed(ex);
+            return;
+        }
         _habitEdits.Clear();
         foreach (var rule in _rt.Config.Current.Habits.Rules)
             _habitEdits.Add(new HabitRule { Subject = rule.Subject, App = rule.App, Understand = rule.Understand });
-        _settingsDirty = false;
+        ClearDirty(DirtyAdvanced);
         RebuildHabitRows(force: true);
-        Toast(EditHabitsEnabled ? "习惯设置已保存，下一轮巡检生效" : "习惯模式已关闭，冲突恢复弹窗");
+        Toast(enabled ? "习惯设置已保存，下一轮巡检生效" : "习惯模式已关闭，冲突恢复弹窗");
         _ = RefreshAsync(true);
+    }
+
+    /// <summary>保存失败：保留脏标记，提示原因并写日志，让老师能改完重试。</summary>
+    private void SaveFailed(Exception ex)
+    {
+        _rt.Log.Error("保存设置失败：" + ex);
+        Toast("保存失败：" + ex.Message, error: true);
     }
 
     /// <summary>忽略列表：换行、逗号、分号都当分隔符，去掉空白与重复。</summary>
@@ -1255,7 +1434,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         if (!_habitEdits.Any(x => string.Equals(x.Subject, name, StringComparison.OrdinalIgnoreCase)))
         {
             _habitEdits.Add(new HabitRule { Subject = name, App = "", Understand = true });
-            _settingsDirty = true;
+            MarkDirty(DirtyAdvanced);
             RebuildHabitRows(force: true);
             Toast($"已添加科目「{name}」，选好习惯软件后点保存");
         }
@@ -1270,7 +1449,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         {
             _editSubjects.Add(name);
             _editSubjects.Sort(StringComparer.CurrentCulture);
-            _settingsDirty = true;
+            MarkDirty(DirtyLesson);
             SyncSubjects(Array.Empty<string>(), force: true);
             Toast($"已添加科目「{name}」，点保存生效");
         }
@@ -1281,7 +1460,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
     {
         if (_editSubjects.Count == 0) return;
         _editSubjects.Clear();
-        _settingsDirty = true;
+        MarkDirty(DirtyLesson);
         SyncSubjects(Array.Empty<string>(), force: true);
         Toast("已清空勾选：所有科目都会提醒时，记得保存");
     }
@@ -1298,7 +1477,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         {
             _editSubjects.RemoveAll(x => string.Equals(x, option.Name, StringComparison.OrdinalIgnoreCase));
         }
-        _settingsDirty = true;
+        MarkDirty(DirtyLesson);
         RebuildSubjectHint();
     }
 
@@ -1349,7 +1528,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         }
         rule.App = row.App ?? "";
         rule.Understand = row.Understand != "silent";
-        _settingsDirty = true;
+        MarkDirty(DirtyAdvanced);
     }
 
     /// <summary>候选科目 = 课表推送 ∪ 配置里已勾选 ∪ 手动添加；只在候选变化时重排，别每秒清空勾选。</summary>
@@ -1623,36 +1802,61 @@ public sealed class MainViewModel : ObservableObject, IDisposable
             return;
         }
 
+        // 预览只展示样子：不写 Snooze/Dismiss，不打开文件，关掉后真实提示仍会照常出现。
         var window = new BoardReuseWindow(
             target,
-            t => OpenBoardFile(t.Record),
-            t => _rt.ReuseStore.Save(_rt.ReuseStore.Current.Snooze(DateTimeOffset.Now.AddMinutes(10))),
-            t => _rt.ReuseStore.Save(_rt.ReuseStore.Current.Dismiss(t)));
+            _ => true,
+            _ => { },
+            _ => { },
+            null,
+            boardOpen: ClassInBoardSaver.LocateBoardWindow() is not null,
+            preview: true);
         window.Show();
         window.Activate();
     }
 
-    private void SaveWeici()
+    private async Task<bool> SaveWeiciAsync()
     {
-        _rt.Config.Mutate(c =>
+        var appPath = EditWeiciAppPath ?? "";
+        var port = EditWeiciPort;
+        var first = EditWeiciFirstWord ?? "";
+        var last = EditWeiciLastWord ?? "";
+        var pron = EditWeiciPron ?? "英美混音";
+        var loop = EditWeiciLoop ?? "1次";
+        var dryRun = EditWeiciDryRun;
+        try
         {
-            c.Weici.AppPath = EditWeiciAppPath ?? "";
-            c.Weici.DebugPort = EditWeiciPort;
-            c.Weici.FirstWord = EditWeiciFirstWord ?? "";
-            c.Weici.LastWord = EditWeiciLastWord ?? "";
-            c.Weici.Pron = EditWeiciPron ?? "英美混音";
-            c.Weici.Loop = EditWeiciLoop ?? "1次";
-            c.Weici.DryRun = EditWeiciDryRun;
-            c.Weici.Normalize();
-        });
-        _settingsDirty = false;
+            await _rt.Config.MutateAsync(c =>
+            {
+                c.Weici.AppPath = appPath;
+                c.Weici.DebugPort = port;
+                c.Weici.FirstWord = first;
+                c.Weici.LastWord = last;
+                c.Weici.Pron = pron;
+                c.Weici.Loop = loop;
+                c.Weici.DryRun = dryRun;
+                c.Weici.Normalize();
+            });
+        }
+        catch (Exception ex)
+        {
+            SaveFailed(ex);
+            return false;
+        }
+        ClearDirty(DirtyWeici);
         _ = RefreshAsync(true);
+        return true;
+    }
+
+    private async Task SaveWeiciAndToastAsync()
+    {
+        if (await SaveWeiciAsync()) Toast("维词设置已保存");
     }
 
     private async Task RunWeiciAsync()
     {
         if (WeiciRunning) return;
-        SaveWeici();
+        if (!await SaveWeiciAsync()) return;
         var config = _rt.Config.Current.Weici;
         using var cts = new CancellationTokenSource();
         _weiciCts = cts;
@@ -1697,13 +1901,13 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         }
     }
 
-    public string EditWeiciAppPath { get => _editWeiciAppPath; set => Set(ref _editWeiciAppPath, value); }
-    public int EditWeiciPort { get => _editWeiciPort; set => Set(ref _editWeiciPort, value); }
-    public string EditWeiciFirstWord { get => _editWeiciFirstWord; set => Set(ref _editWeiciFirstWord, value); }
-    public string EditWeiciLastWord { get => _editWeiciLastWord; set => Set(ref _editWeiciLastWord, value); }
-    public string EditWeiciPron { get => _editWeiciPron; set => Set(ref _editWeiciPron, value); }
-    public string EditWeiciLoop { get => _editWeiciLoop; set => Set(ref _editWeiciLoop, value); }
-    public bool EditWeiciDryRun { get => _editWeiciDryRun; set => Set(ref _editWeiciDryRun, value); }
+    public string EditWeiciAppPath { get => _editWeiciAppPath; set => SetDirty(ref _editWeiciAppPath, value); }
+    public int EditWeiciPort { get => _editWeiciPort; set => SetDirty(ref _editWeiciPort, value); }
+    public string EditWeiciFirstWord { get => _editWeiciFirstWord; set => SetDirty(ref _editWeiciFirstWord, value); }
+    public string EditWeiciLastWord { get => _editWeiciLastWord; set => SetDirty(ref _editWeiciLastWord, value); }
+    public string EditWeiciPron { get => _editWeiciPron; set => SetDirty(ref _editWeiciPron, value); }
+    public string EditWeiciLoop { get => _editWeiciLoop; set => SetDirty(ref _editWeiciLoop, value); }
+    public bool EditWeiciDryRun { get => _editWeiciDryRun; set => SetDirty(ref _editWeiciDryRun, value); }
     public string WeiciLog { get => _weiciLog; private set => Set(ref _weiciLog, value); }
     public bool WeiciRunning { get => _weiciRunning; private set => Set(ref _weiciRunning, value); }
     public IReadOnlyList<string> WeiciPronOptions { get; } = new[] { "英美混音", "美音", "英音" };

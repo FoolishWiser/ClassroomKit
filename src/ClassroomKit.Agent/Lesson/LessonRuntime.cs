@@ -80,6 +80,7 @@ public sealed class LessonRuntime
             nextStartAt = snapshot?.NextStartAt,
             secondsToNext = snapshot?.SecondsToNext ?? 0,
             lessonIndex = snapshot?.LessonIndex ?? 0,
+            ordinalReliable = snapshot?.OrdinalReliable ?? true,
             planLoaded = snapshot?.PlanLoaded ?? false,
             ageSec = (int)(_ledger.AgeSeconds(now) ?? 0),
             at = snapshot?.At,

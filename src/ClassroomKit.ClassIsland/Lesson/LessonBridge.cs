@@ -159,7 +159,8 @@ public sealed class LessonBridge : IDisposable
             times.NextLessonIndex,
             times.CurrentStartAt,
             times.CurrentEndAt,
-            times.NextEndAt);
+            times.NextEndAt,
+            times.OrdinalReliable);
     }
 
     private sealed record LessonTimes(
@@ -168,7 +169,8 @@ public sealed class LessonBridge : IDisposable
         int NextLessonIndex,
         DateTimeOffset? CurrentStartAt,
         DateTimeOffset? CurrentEndAt,
-        DateTimeOffset? NextEndAt);
+        DateTimeOffset? NextEndAt,
+        bool OrdinalReliable);
 
     /// <summary>
     /// 按课表里的「上课类」时间点算真实节次：课中 = 当前这一节，课间 = 刚结束那一节，
@@ -176,8 +178,11 @@ public sealed class LessonBridge : IDisposable
     /// </summary>
     private static LessonTimes ReadLessonTimes(ILessonsService lessons, DateTimeOffset now, string state, bool planLoaded)
     {
-        var fallback = Math.Max(0, Safe(() => lessons.CurrentSelectedIndex, -1) + 1);
-        var fallbackResult = new LessonTimes(fallback, state == LessonStates.Breaking ? fallback : 0, fallback > 0 ? fallback + 1 : 0, null, null, null);
+        // 拿不到真实节次时宁可写 0（文件名/提示不写「第 N 节」），也不能拿「可选时间点序号 + 1」冒充：
+        // 课表里被禁用的节次不参与 CurrentSelectedIndex，后面的节次会整体前移，跟学校作息对不上。
+        var selected = Safe(() => lessons.CurrentSelectedIndex, -1);
+        var fallback = selected >= 0 ? (RealClassIndex(lessons, selected) ?? 0) : 0;
+        var fallbackResult = new LessonTimes(fallback, state == LessonStates.Breaking ? fallback : 0, fallback > 0 ? fallback + 1 : 0, null, null, null, fallback > 0);
         if (!planLoaded) return fallbackResult;
 
         try
@@ -212,7 +217,7 @@ public sealed class LessonBridge : IDisposable
             if (current.Ordinal > 0 && (state == LessonStates.Class || state == LessonStates.Prepare))
             {
                 return new LessonTimes(current.Ordinal, current.Ordinal - 1, current.Ordinal + 1,
-                    At(current.Start), At(current.End), next.Ordinal > 0 ? At(next.End) : null);
+                    At(current.Start), At(current.End), next.Ordinal > 0 ? At(next.End) : null, true);
             }
 
             if (state == LessonStates.Breaking || state == LessonStates.Prepare || state == LessonStates.AfterSchool)
@@ -221,13 +226,14 @@ public sealed class LessonBridge : IDisposable
                 return new LessonTimes(lesson, lesson, next.Ordinal > 0 ? next.Ordinal : 0,
                     previous.Ordinal > 0 ? At(previous.Start) : null,
                     previous.Ordinal > 0 ? At(previous.End) : null,
-                    next.Ordinal > 0 ? At(next.End) : null);
+                    next.Ordinal > 0 ? At(next.End) : null,
+                    previous.Ordinal > 0 || lesson > 0);
             }
 
             if (current.Ordinal > 0)
             {
                 return new LessonTimes(current.Ordinal, current.Ordinal - 1, current.Ordinal + 1,
-                    At(current.Start), At(current.End), next.Ordinal > 0 ? At(next.End) : null);
+                    At(current.Start), At(current.End), next.Ordinal > 0 ? At(next.End) : null, true);
             }
 
             return fallbackResult;
@@ -235,6 +241,26 @@ public sealed class LessonBridge : IDisposable
         catch (Exception)
         {
             return fallbackResult;
+        }
+    }
+
+    /// <summary>
+    /// ClassIsland 自己的节次算法（包含被禁用的节次）。反射拿不到就返回 null，
+    /// 调用方据此放弃猜测，而不是按「有效时间点序号」编一个假的节次。
+    /// </summary>
+    private static int? RealClassIndex(ILessonsService lessons, int selectedIndex)
+    {
+        try
+        {
+            var method = lessons.GetType().GetMethod("GetClassIndex", BindingFlags.Public | BindingFlags.Instance, null,
+                new[] { typeof(int) }, null);
+            if (method is null || method.ReturnType != typeof(int)) return null;
+            var value = (int)method.Invoke(lessons, new object[] { selectedIndex })!;
+            return value >= 0 ? value : null;
+        }
+        catch
+        {
+            return null;
         }
     }
 
@@ -260,14 +286,15 @@ public sealed class LessonBridge : IDisposable
         try
         {
             var value = item.GetType().GetProperty("TimeType", BindingFlags.Public | BindingFlags.Instance)?.GetValue(item);
-            if (value is null) return true;
+            // 读不到类型时不能当正课：以前 null / 解析失败都返回 true，会把课间、午休也算成上课节次。
+            if (value is null) return false;
             var text = value.ToString();
             if (string.Equals(text, "Class", StringComparison.OrdinalIgnoreCase)) return true;
             return int.TryParse(Convert.ToString(value, CultureInfo.InvariantCulture), out var number) && number == 0;
         }
         catch (Exception)
         {
-            return true;
+            return false;
         }
     }
 

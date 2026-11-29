@@ -1,3 +1,4 @@
+using System.Net.NetworkInformation;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.Json;
@@ -35,8 +36,8 @@ public static class SupportBundleBuilder
         foreach (var log in RecentLogs())
             entries.Add(new KeyValuePair<string, string>(log.Name, log.Text));
 
-        // 机器名、用户名、热点名也当作密钥替换：日志里经常带着它们，不能只遮 token。
-        var secrets = new[]
+        // 机器名、用户名、热点名、网卡名、客户端名也当作密钥替换：日志里经常带着它们，不能只遮 token。
+        var secrets = new List<string?>
         {
             config.Token,
             config.Hotspot.Passphrase,
@@ -44,8 +45,22 @@ public static class SupportBundleBuilder
             Environment.UserName,
             Environment.UserDomainName,
             config.Hotspot.Ssid,
+            rt.Guard.LastSnapshot?.CurrentSsid,
+            string.Equals(config.Uplink.Mode, "auto", StringComparison.OrdinalIgnoreCase) ? null : config.Uplink.Mode,
         };
-        return SupportBundle.Create(path, entries, secrets.Where(x => !string.IsNullOrWhiteSpace(x))!);
+        try
+        {
+            foreach (var nic in NetworkInterface.GetAllNetworkInterfaces())
+            {
+                secrets.Add(nic.Name);
+                secrets.Add(nic.Description);
+            }
+        }
+        catch { /* 读网卡名失败不影响生成诊断包 */ }
+        foreach (var client in rt.Guard.Clients)
+            secrets.Add(client.HostName);
+        return SupportBundle.Create(path, entries,
+            secrets.Where(x => !string.IsNullOrWhiteSpace(x)).Select(x => x!));
     }
 
     private static string OutputFolder()
@@ -65,8 +80,8 @@ public static class SupportBundleBuilder
     {
         "ClassroomKit 诊断包",
         "包含：自检结果、运行环境、配置摘要（不含令牌与热点密码）、在线设备、最近 5 个日志或崩溃报告。",
-        "已脱敏：令牌/密码、计算机名/用户名、热点名、设备名、IP/MAC 与本地绝对路径都会变成掩码或占位符。",
-        "如果仍担心，打开 zip 确认后再发送。",
+        "已尽量脱敏：令牌/密码、计算机名/用户名、热点名、网卡名、设备名、IPv4/IPv6/MAC 与本地绝对路径都会变成掩码或占位符。",
+        "自动脱敏不能保证覆盖所有写法，发送前仍建议打开 zip 人工检查一遍。",
         "生成时间：" + DateTimeOffset.Now.ToString("yyyy-MM-dd HH:mm:ss zzz"),
     });
 
@@ -116,7 +131,11 @@ public static class SupportBundleBuilder
             config.Hotspot.SelfHealEnabled,
             config.Hotspot.RestartAdapterOnIdleNoRx,
         },
-        uplink = config.Uplink,
+        uplink = new
+        {
+            mode = string.Equals(config.Uplink.Mode, "auto", StringComparison.OrdinalIgnoreCase) ? "auto" : "fixed",
+            config.Uplink.FallbackToLan,
+        },
         boardSave = new
         {
             config.BoardSave.Enabled,

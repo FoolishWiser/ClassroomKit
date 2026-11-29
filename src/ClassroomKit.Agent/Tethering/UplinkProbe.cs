@@ -12,7 +12,8 @@ namespace ClassroomKit.Agent.Tethering;
 /// 要点：
 /// 1) 学校一体机常有 2–3 块有线网卡（校内网 / 监控 / 预留），只有一块真能上外网；
 /// 2) 有时候整个学校都没外网，这时仍要用局域网网卡开热点，让学生能连上访问本机资源；
-/// 3) 自己开出来的热点网卡（192.168.137.x）必须排除，否则会自己共享自己。
+/// 3) 自己开出来的热点网卡必须排除，否则会自己共享自己；判定只认 ICS 的
+///    192.168.137.1 + Wi-Fi Direct 虚拟网卡，不能只看网段前缀 —— 学校有线可能也用这个网段。
 /// </summary>
 public sealed class UplinkProbe
 {
@@ -58,11 +59,20 @@ public sealed class UplinkProbe
                 var guid = nic.Id.Trim('{', '}');
                 profiles.TryGetValue(guid, out var profile);
 
-                var isTethering = ip.StartsWith("192.168.137.", StringComparison.Ordinal) ||
-                                  nic.Description.Contains("Wi-Fi Direct", StringComparison.OrdinalIgnoreCase) ||
-                                  nic.Name.Contains("本地连接*", StringComparison.Ordinal);
+                // 以前只要 192.168.137.x 就判成自家热点，学校把有线也划在这个网段时，
+                // 真正能上网的网线会被压到最后（报告 53）。现在要求同时是 ICS 地址
+                // 或 Wi-Fi Direct 虚拟网卡的特征，才当成热点自己。
+                var wifiDirect = nic.Description.Contains("Wi-Fi Direct", StringComparison.OrdinalIgnoreCase);
+                var virtualName = nic.Name.Contains("本地连接*", StringComparison.Ordinal);
+                var isTethering = (ip == "192.168.137.1" && (wifiDirect || virtualName)) ||
+                                  (wifiDirect && virtualName);
 
-                var hasInternet = profile?.Internet == true;
+                // 受限网络（学校认证页）也算能用；只有本地访问但配了网关时
+                // 仍按可用上行处理并留一条日志，避免把“需要登录的校园网”直接判死（报告 54）。
+                var score = profile?.Score ?? 0;
+                var hasInternet = score >= 2 || (score == 1 && gateway);
+                if (score == 1 && gateway)
+                    _log.Info($"网卡 {nic.Name} 只有本地访问（可能需要网页认证），但网关可用，先按可用上行处理");
 
                 list.Add(new UplinkCandidate
                 {
@@ -86,7 +96,7 @@ public sealed class UplinkProbe
         }
 
         return list
-            .OrderBy(c => c.IsTethering ? 2 : c.IsWired ? 0 : 1)
+            .OrderBy(c => c.IsWired ? 0 : 1)
             .ThenBy(c => c.Metric)
             .ThenByDescending(c => c.SpeedMbps)
             .ToList();
@@ -131,7 +141,7 @@ public sealed class UplinkProbe
         return fallback;
     }
 
-    private sealed record ProfileInfo(bool Internet);
+    private sealed record ProfileInfo(int Score);
 
     private static Dictionary<string, ProfileInfo> ReadProfiles()
     {
@@ -143,7 +153,16 @@ public sealed class UplinkProbe
                 var id = profile.NetworkAdapter?.NetworkAdapterId.ToString("D");
                 if (string.IsNullOrEmpty(id)) continue;
                 var level = profile.GetNetworkConnectivityLevel();
-                map[id] = new ProfileInfo(level == NetworkConnectivityLevel.InternetAccess);
+                var score = level switch
+                {
+                    NetworkConnectivityLevel.InternetAccess => 3,
+                    NetworkConnectivityLevel.ConstrainedInternetAccess => 2,
+                    NetworkConnectivityLevel.LocalAccess => 1,
+                    _ => 0
+                };
+                // 同一块网卡可能有多份配置，保留最好的一份。
+                if (!map.TryGetValue(id, out var old) || score > old.Score)
+                    map[id] = new ProfileInfo(score);
             }
             catch
             {

@@ -96,12 +96,18 @@ public sealed class LessonLedger
         {
             return snapshot.NextStartAt is { } start
                 ? "break|" + start.ToString("yyyy-MM-dd HH:mm")
-                : "break|" + snapshot.At.ToString("yyyy-MM-dd") + "|" + snapshot.LessonIndex;
+                // 没给下一节开始时刻时，不能只按 LessonIndex（缺省 0 会让所有课间塌成同一个 key）。
+                // 用上一节/下一节序号 + 课间名 + 当前时间点开始时刻兜底，保证每个课间唯一且稳定。
+                : "break|" + snapshot.At.ToString("yyyy-MM-dd") + "|" + snapshot.PreviousLessonIndex + "|" +
+                  snapshot.NextLessonIndex + "|" + (snapshot.BreakName ?? "") + "|" +
+                  (snapshot.CurrentStartAt?.ToString("HH:mm") ?? snapshot.At.ToString("HH:mm"));
         }
 
         if (snapshot.State == LessonStates.AfterSchool)
         {
-            return "after|" + snapshot.At.ToString("yyyy-MM-dd") + "|" + (snapshot.PreviousSubject ?? "");
+            // 同一天可能因为调课/临时课表出现两次「放学」快照；带上时刻，避免把第二次当成已提醒过。
+            return "after|" + snapshot.At.ToString("yyyy-MM-dd") + "|" + snapshot.PreviousLessonIndex + "|" +
+                   (snapshot.PreviousSubject ?? "") + "|" + snapshot.At.ToString("HH:mm");
         }
 
         if (snapshot.NextStartAt is { } next) return next.ToString("yyyy-MM-dd HH:mm");
@@ -135,9 +141,9 @@ public sealed class LessonLedger
 
         if (state == LessonStates.Breaking)
         {
-            // 连堂：下一节还是同一门课。1.0.4 默认保存，给下一节续用；只有用户明确关掉才跳过。
-            // 连堂（下一节同科目）不保存：等这门课最后一段下课再存。
-            if (snapshot.HasNext && SameSubject(snapshot.NextSubject, subject))
+            // 连堂：下一节还是同一门课。默认等这门课最后一段下课再存；
+            // 只有老师显式打开 lesson.saveContinuous 才在连堂课间也保存（保存但不许清屏，见 AgentRuntime）。
+            if (!config.SaveContinuous && snapshot.HasNext && SameSubject(snapshot.NextSubject, subject))
                 return ReminderDecision.No("continuous");
 
             if (MatchesBreak(snapshot.BreakName, config.SkipBreakNames))

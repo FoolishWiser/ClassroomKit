@@ -58,9 +58,15 @@
     <!-- 自定义动作：deferred + no impersonate（以 SYSTEM 运行，才能改 HKLM 注册表和计划任务） -->
     <!-- 用 FileRef 直接指向程序本体（文件清单里 ClassroomKit.Agent.exe 的 File Id 固定为 f_ClassroomKit_Agent_exe，
          由 scripts/build-msi.ps1 生成；这样不用把安装路径写死）。 -->
+    <!-- 把 UILevel / 安装目录传给 deferred 动作：进程里的 ProcessPath 是 MSI 临时副本，
+         任务若按它写就会指向 %WINDIR%\Installer\MSI*.tmp。安装路径含空格，值里的目录必须带引号。 -->
+    <CustomAction Id="SetMsiSetupData"
+                  Property="MsiSetup"
+                  Value="UILEVEL=[UILevel]|INSTALLFOLDER=&quot;[INSTALLFOLDER]&quot;|REINSTALL=[REINSTALL]" />
+
     <CustomAction Id="MsiSetup"
                   FileRef="f_ClassroomKit_Agent_exe"
-                  ExeCommand="--msi-setup"
+                  ExeCommand="--msi-setup [CustomActionData]"
                   Execute="deferred"
                   Impersonate="no"
                   Return="check" />
@@ -73,10 +79,12 @@
                   Return="ignore" />
 
     <InstallExecuteSequence>
-      <!-- 卸载：删文件之前先停进程、删任务、恢复 WifiMaxPeers（升级时也会跑，随后新版本会重新配置） -->
+      <!-- 卸载：删文件之前先停进程、删任务、恢复 WifiMaxPeers。只在真正卸载时跑，
+           升级由新版本直接覆盖任务，不会出现「删了任务但没人重建」的空窗。 -->
       <Custom Action="MsiCleanup" Before="RemoveFiles" Condition='REMOVE~="ALL"' />
-      <!-- 安装：文件放好之后再建数据目录 / 写配置 / 放宽上限 / 注册自启任务 -->
-      <Custom Action="MsiSetup" After="InstallFiles" Condition='NOT Installed' />
+      <Custom Action="SetMsiSetupData" Before="MsiSetup" />
+      <!-- 安装 / 升级 / 修复：文件放好之后都重跑一次配置，修复旧 ACL 与计划任务 -->
+      <Custom Action="MsiSetup" After="InstallFiles" Condition='NOT REMOVE~="ALL"' />
     </InstallExecuteSequence>
 
   </Package>

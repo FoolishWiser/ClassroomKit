@@ -78,7 +78,10 @@ public static class BoardReusePlanner
         }
 
         if (string.IsNullOrWhiteSpace(subject) || targetIndex <= 0 || previousIndex <= 0) return null;
-        if (now < start.AddMinutes(-2) || now > end.AddMinutes(1)) return null;
+
+        // 只在本节刚开始的 10 分钟里提示。以前整个课时都算窗口，
+        // 上课上到一半突然弹“是否续用”会把老师正在写的板书顶掉（报告 57）。
+        if (now < start.AddMinutes(-2) || now > start.AddMinutes(10)) return null;
 
         var record = archive.LatestFor(subject, previousIndex, start.ToLocalTime().Date);
         if (record is null) return null;

@@ -56,6 +56,7 @@ ClassroomKit.Agent {Version}
   --lesson-status   课表联动状态（JSON：当前/下一节/自动保存判定）
   --lesson-reminder-test 打印「现在会不会提醒、还差多久」（JSON；加 --show 直接弹窗）
   --apply-update     （升级内部使用）以管理员运行 msiexec 安装指定包，完成后拉起主界面
+  --finish-uninstall （卸载内部使用）等原进程退出后执行 msiexec /x，成功后才删数据
   --diagnose        一键自检（JSON：热点/上行/自启/护航/hosts/课表/升级）
   --rotate-token    换一个本地 API 令牌（ClassIsland 插件要重新填）
   --probe-classin   重新探测 ClassInX 保存界面（更新 ui-recipe.json）
@@ -168,14 +169,57 @@ ClassroomKit.Agent {Version}
     /// <summary>CLI：以管理员身份执行 MSI 升级（由 UpdateService 提权调用）。</summary>
     public static int ApplyUpdateCli(string[] args)
     {
+        var allowLocal = args.Any(a => a.Equals("--allow-local-msi", StringComparison.OrdinalIgnoreCase));
         if (args.Length < 2 || !File.Exists(args[1]))
         {
-            Console.WriteLine("用法：--apply-update <安装包.msi>");
+            Console.WriteLine("用法：--apply-update <安装包.msi> [--sha256 <64位摘要>] [--allow-local-msi]");
             return 2;
         }
 
+        // 这条路径会被普通用户以管理员身份拉起：它只能装「升级目录里、摘要对得上」的包。
+        if (!ClassroomKit.Agent.Shell.AdminElevation.IsElevated())
+        {
+            Console.WriteLine("--apply-update 需要管理员权限（请在 UAC 授权后重试）");
+            return 3;
+        }
+
+        var path = Path.GetFullPath(args[1]);
+        var root = Path.GetFullPath(UpdateService.UpdateRoot)
+            .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + Path.DirectorySeparatorChar;
+        var staging = Path.GetFullPath(Paths.InstallStagingDir)
+            .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + Path.DirectorySeparatorChar;
+        var restricted = path.StartsWith(root, StringComparison.OrdinalIgnoreCase)
+            || path.StartsWith(staging, StringComparison.OrdinalIgnoreCase);
+        if (!restricted && !allowLocal)
+        {
+            Console.WriteLine("拒绝安装：升级包不在 ClassroomKit 的升级目录里（开发调试可加 --allow-local-msi）");
+            return 4;
+        }
+
+        var shaIndex = Array.FindIndex(args, a => a.Equals("--sha256", StringComparison.OrdinalIgnoreCase));
+        var expected = shaIndex >= 0 && args.Length > shaIndex + 1 ? args[shaIndex + 1].Trim().ToLowerInvariant() : "";
+        if (expected.Length != 64 || !expected.All(Uri.IsHexDigit))
+        {
+            if (!allowLocal)
+            {
+                Console.WriteLine("拒绝安装：没有有效的 sha256 摘要（开发调试可加 --allow-local-msi）");
+                return 4;
+            }
+        }
+        else
+        {
+            string actual;
+            using (var stream = File.OpenRead(path))
+                actual = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(stream)).ToLowerInvariant();
+            if (!string.Equals(actual, expected, StringComparison.OrdinalIgnoreCase))
+            {
+                Console.WriteLine($"拒绝安装：安装包 sha256 不一致（期望 {expected[..12]}…，实际 {actual[..12]}…）");
+                return 4;
+            }
+        }
+
         var log = new AppLog(Paths.LogDir);
-        var (ok, message) = InstallRunner.Run(args[1], log);
+        var (ok, message) = InstallRunner.Run(path, log);
         Console.WriteLine(message);
         return ok ? 0 : 1;
     }
@@ -191,36 +235,90 @@ ClassroomKit.Agent {Version}
         var nameWithLesson = !args.Any(a => a.Equals("--no-name", StringComparison.OrdinalIgnoreCase));
         var store = new ConfigStore(Paths.ConfigPath);
         var log = new AppLog(Paths.LogDir);
+        var cfg = store.Current.BoardSave;
         var recipe = UiRecipe.Load(Paths.RecipePath);
         var saver = new ClassInBoardSaver(log, recipe, () => store.Current.BoardSave);
-        var result = saver.Save(close, launch);
+        var result = saver.Save(close, launch, null, cfg.ClearKey);
 
         var files = result.Files.ToList();
-        BoardRenameResult? rename = null;
-        if (result.Ok && nameWithLesson && files.Count > 0)
+        var message = result.Message;
+        var renameFailed = 0;
+        var moveFailed = 0;
+
+        if (result.Saved && nameWithLesson && files.Count > 0)
         {
             var lesson = new LessonRuntime(log, () => store.Current.Lesson, Paths.LessonStatePath);
             var now = DateTimeOffset.Now;
-            var baseName = BoardFileName.Render(store.Current.BoardSave.NameTemplate, lesson.NameHint(now), now,
-                lesson.State().Snapshot?.LessonIndex ?? 0);
-            rename = BoardFileName.ApplyTo(files, baseName);
+            var snapshot = lesson.State().Snapshot;
+            var baseName = BoardFileName.Render(cfg.NameTemplate, lesson.NameHint(now), now,
+                snapshot?.LessonIndex ?? 0, cfg.IncludeLessonInName);
+            var rename = BoardFileName.ApplyTo(files, baseName);
             files = rename.Files.ToList();
+            renameFailed = rename.Failed;
+            message += "｜" + rename.Message;
         }
 
+        if (result.Saved && cfg.SubjectFolders && files.Count > 0)
+        {
+            var lesson = new LessonRuntime(log, () => store.Current.Lesson, Paths.LessonStatePath);
+            var subject = lesson.NameHint(DateTimeOffset.Now);
+            var move = BoardFileName.MoveToSubjectFolder(files, ClassInBoardSaver.SaveFolder, subject, true);
+            files = move.Files.ToList();
+            moveFailed = move.Failed;
+            message += "｜" + move.Message;
+        }
+
+        // 滚动失败的文件可能已经不在原路径：不存在的路径不能写进索引。
+        var missing = files.Where(p => !File.Exists(p)).ToList();
+        if (missing.Count > 0)
+        {
+            files = files.Where(File.Exists).ToList();
+            message += "｜有 " + missing.Count + " 个文件已经不在原位置，未写入索引";
+        }
+
+        var archiveOk = missing.Count == 0;
+        if (result.Saved && files.Count > 0)
+        {
+            try
+            {
+                var now = DateTimeOffset.Now;
+                var snapshot = new LessonRuntime(log, () => store.Current.Lesson, Paths.LessonStatePath).State().Snapshot;
+                var subject = snapshot?.PreviousSubject ?? snapshot?.CurrentSubject ?? "";
+                new BoardArchive(Paths.BoardIndexPath).Add(new BoardRecord(
+                    now.ToString("yyyyMMddHHmmss") + "-" + Guid.NewGuid().ToString("N")[..6],
+                    subject,
+                    snapshot?.LessonIndex ?? 0,
+                    now,
+                    Path.GetDirectoryName(files[0]) ?? ClassInBoardSaver.SaveFolder,
+                    files));
+            }
+            catch (Exception ex)
+            {
+                archiveOk = false;
+                message += "｜板书已保存，但索引写入失败（续用历史可能不完整）：" + ex.Message;
+                log.Warn("CLI 写板书索引失败：" + ex.Message);
+            }
+        }
+
+        var ok = result.Saved && renameFailed == 0 && moveFailed == 0 && archiveOk;
         Console.WriteLine(JsonSerializer.Serialize(new
         {
-            ok = result.Ok && (rename?.Failed ?? 0) == 0,
+            ok,
+            saved = result.Saved,
+            cleared = result.Cleared,
+            clearMessage = result.ClearMessage,
+            archiveOk,
             launched = result.Launched,
-            message = result.Message + (rename is null ? "" : "｜" + rename.Message),
+            message,
             elapsedMs = result.ElapsedMs,
             files,
-            renamed = rename?.Renamed ?? 0,
-            renameFailed = rename?.Failed ?? 0,
+            renamed = nameWithLesson ? files.Count : 0,
+            renameFailed,
+            moveFailed,
             steps = result.Steps.Select(x => new { step = x.Name, atMs = x.ElapsedMs })
         }, new JsonSerializerOptions { WriteIndented = true, Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping }));
 
-        _ = store;
-        return result.Ok ? 0 : 1;
+        return ok ? 0 : 1;
     }
 
     /// <summary>CLI：课表联动状态（读守护落盘的 lesson-state.json）。</summary>
@@ -597,8 +695,10 @@ ClassroomKit.Agent {Version}
     /// 写 WifiMaxPeers 并重启 icssvc；没提权就拉起自己一次（会弹 UAC）。
     /// allowPrompt=false 用于 HTTP API 这类「用户可能不在电脑前」的入口：
     /// UAC 的同意界面会接管整台机器的键鼠，没人点就会一直挂着，绝不能在后台线程上等。
+    /// connectedClients 是当前在线设备数：重启 icssvc 会把它们全部断开，
+    /// 所以有设备（或数量未知，传 -1）时必须由调用方先确认并传 force=true。
     /// </summary>
-    public static (bool Ok, string Message) FixPeersCore(AppLog? log, bool allowPrompt = true)
+    public static (bool Ok, string Message) FixPeersCore(AppLog? log, bool allowPrompt = true, bool force = false, int connectedClients = 0)
     {
         var store = new ConfigStore(Paths.ConfigPath);
         var peers = Math.Clamp(store.Current.Hotspot.RegistryPeers, 9, 64);
@@ -628,8 +728,16 @@ ClassroomKit.Agent {Version}
         var ok = PeerLimit.Write(peers, out var message);
         if (ok)
         {
-            PeerLimit.RestartIcs(log);
-            message += "；已重启 icssvc，重新开热点后生效";
+            if (connectedClients != 0 && !force)
+            {
+                var count = connectedClients > 0 ? $"{connectedClients} 台设备" : "在线设备数未知";
+                message += $"；当前有{count}，为避免把全班踢下线，没有重启热点服务；新上限会在下次热点重开时生效";
+            }
+            else
+            {
+                PeerLimit.RestartIcs(log);
+                message += "；已重启 icssvc，重新开热点后生效";
+            }
         }
 
         WriteResult(message);
@@ -706,28 +814,28 @@ ClassroomKit.Agent {Version}
 
         var json = JsonSerializer.Serialize(new
         {
-            mode = store.Current.Uplink.Mode,
+            mode = string.Equals(store.Current.Uplink.Mode, "auto", StringComparison.OrdinalIgnoreCase) ? "auto" : "fixed",
             allowWifiUplink = store.Current.Hotspot.AllowWifiUplink,
             fallbackToLan = store.Current.Uplink.FallbackToLan,
             source = choice.Source.ToString(),
             reason = choice.Reason,
-            describe = choice.Describe(),
+            describe = choice.Chosen is null ? "未选中" : "已选中（网卡名已脱敏）",
             chosen = choice.Chosen is null ? null : new
             {
-                choice.Chosen.Id,
-                choice.Chosen.Name,
-                choice.Chosen.Description,
-                choice.Chosen.Ipv4,
+                Id = ClassroomKit.Core.Support.SupportBundle.MaskName(choice.Chosen.Id, 4),
+                Name = ClassroomKit.Core.Support.SupportBundle.MaskName(choice.Chosen.Name),
+                Description = ClassroomKit.Core.Support.SupportBundle.MaskName(choice.Chosen.Description),
+                Ipv4 = ClassroomKit.Core.Support.SupportBundle.MaskIp(choice.Chosen.Ipv4),
                 choice.Chosen.HasInternet,
                 choice.Chosen.HasGateway,
                 choice.Chosen.IsWifi
             },
             candidates = choice.Candidates.Select(c => new
             {
-                c.Id,
-                c.Name,
-                c.Description,
-                c.Ipv4,
+                Id = ClassroomKit.Core.Support.SupportBundle.MaskName(c.Id, 4),
+                Name = ClassroomKit.Core.Support.SupportBundle.MaskName(c.Name),
+                Description = ClassroomKit.Core.Support.SupportBundle.MaskName(c.Description),
+                Ipv4 = ClassroomKit.Core.Support.SupportBundle.MaskIp(c.Ipv4),
                 c.IsWired,
                 c.IsWifi,
                 c.HasGateway,

@@ -173,7 +173,8 @@ internal static class BoardV104Tests
                 var path = Path.Combine(dir, "old.json");
                 File.WriteAllText(path, "{ \"schemaVersion\": 7, \"boardSave\": { \"nameTemplate\": \"{科目}_{日期}_{时间}\" } }");
                 var cfg = new ConfigStore(path).Current;
-                Eq(9, cfg.SchemaVersion, "升到结构 9");
+                Eq(ConfigStore.CurrentSchemaVersion, cfg.SchemaVersion, "升到最新结构");
+            False(cfg.Lesson.SaveContinuous, "1.1.1 起连堂课间默认仍不保存");
             Eq("delete", cfg.BoardSave.ClearKey, "默认清屏键是 Delete");
                 Eq(BoardFileName.DefaultTemplate, cfg.BoardSave.NameTemplate, "旧默认模板跟着升级");
             }

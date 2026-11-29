@@ -48,13 +48,13 @@
                         </Grid.ColumnDefinitions>
                         <StackPanel Grid.Column="0">
                             <TextBlock Text="发音" Style="{StaticResource FieldLabel}" />
-                            <ComboBox Style="{StaticResource Input}" Margin="0,6,0,0"
+                            <ComboBox Style="{StaticResource InputCombo}" Margin="0,6,0,0"
                                       ItemsSource="{Binding WeiciPronOptions}"
                                       SelectedItem="{Binding EditWeiciPron, UpdateSourceTrigger=PropertyChanged}" />
                         </StackPanel>
                         <StackPanel Grid.Column="2">
                             <TextBlock Text="循环" Style="{StaticResource FieldLabel}" />
-                            <ComboBox Style="{StaticResource Input}" Margin="0,6,0,0"
+                            <ComboBox Style="{StaticResource InputCombo}" Margin="0,6,0,0"
                                       ItemsSource="{Binding WeiciLoopOptions}"
                                       SelectedItem="{Binding EditWeiciLoop, UpdateSourceTrigger=PropertyChanged}" />
                         </StackPanel>

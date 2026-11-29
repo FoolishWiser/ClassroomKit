@@ -43,53 +43,169 @@ public static class SelfUninstaller
         try { ClassroomKit.Agent.Board.Input.ReleaseAllInputs(); } catch { }
 
         var plan = BuildPlan(keepData);
+        var pid = Environment.ProcessId;
 
-        if (plan.ViaMsi && plan.ProductCode is { } productCode)
+        // 不再往 %TEMP% 写可执行脚本：普通用户能改那个文件，管理员一执行就是提权。
+        // 改成提权后的自己等父进程退出，再把收尾脚本写进只有管理员能写的 install-staging。
+        var arguments = plan.ViaMsi && plan.ProductCode is { } productCode
+            ? $"--finish-uninstall {pid} {productCode} {(keepData ? 1 : 0)}"
+            : $"--finish-uninstall-green {pid} {(keepData ? 1 : 0)}";
+
+        try
         {
-            var script =
-                "@echo off\r\n" +
-                "timeout /t 2 /nobreak >nul\r\n" +
-                "taskkill /f /im ClassroomKit.Agent.exe >nul 2>&1\r\n" +
-                "timeout /t 1 /nobreak >nul\r\n" +
-                $"msiexec /x {productCode} /qn /norestart\r\n" +
-                (keepData ? "" : $"rmdir /s /q \"{plan.DataDir}\" >nul 2>&1\r\n") +
-                "del \"%~f0\" >nul 2>&1\r\n";
+            var psi = new ProcessStartInfo(Paths.ExePath, arguments)
+            {
+                UseShellExecute = true,
+                WindowStyle = ProcessWindowStyle.Hidden,
+                WorkingDirectory = AppContext.BaseDirectory
+            };
+            if (!AdminElevation.IsElevated()) psi.Verb = "runas";
+            var process = Process.Start(psi);
+            if (process is null) return (false, "卸载进程没有启动");
 
-            if (!RunScript(script, out var error))
-                return (false, $"卸载脚本没能启动：{error}");
+            log?.Invoke(plan.ViaMsi
+                ? $"开始卸载（{plan.Mode}）：msiexec /x {plan.ProductCode}"
+                : $"开始卸载（{plan.Mode}）：{plan.Describe()}");
+            return (true, plan.ViaMsi
+                ? "正在卸载（Windows 安装包模式）：程序会退出，几秒后从「应用和功能」里消失"
+                : "正在卸载（绿色版模式）：程序会退出，目录与自启项随后被清理");
+        }
+        catch (System.ComponentModel.Win32Exception ex) when (ex.NativeErrorCode == 1223)
+        {
+            return (false, "已取消管理员授权，未卸载");
+        }
+        catch (Exception ex)
+        {
+            return (false, "卸载进程启动失败：" + ex.Message);
+        }
+    }
 
-            log?.Invoke($"开始卸载（{plan.Mode}）：msiexec /x {productCode}");
-            return (true, "正在卸载（Windows 安装包模式）：程序会退出，几秒后从「应用和功能」里消失");
+    /// <summary>
+    /// 提权后的收尾进程：等原进程退出 → 停掉其它会话里的实例 → 把脚本写进只有管理员能写的目录并执行。
+    /// 脚本放在 install-staging 而不是 %TEMP%，普通用户无法在校验后替换它。
+    /// </summary>
+    public static int FinishCli(string[] args)
+    {
+        var green = args.Length > 0 && args[0].Equals("--finish-uninstall-green", StringComparison.OrdinalIgnoreCase);
+        if (args.Length < 2 || !int.TryParse(args[1], out var pid))
+        {
+            Console.WriteLine("用法：--finish-uninstall <pid> <产品码> <保留数据 0/1>");
+            return 2;
         }
 
-        var dataLine = keepData ? "" : $"rmdir /s /q \"{plan.DataDir}\" >nul 2>&1\r\n";
-        // 绿色版允许用户自选目录。如果他把 exe 解到 D:\Tools 这种共用目录，rmdir /s 会把整个目录删掉。
-        // 只在自己专属的 ClassroomKit 目录里才整目录删除，否则只删程序文件、保留目录。
-        var exeDirIsOurs = plan.ExeDir.Contains("ClassroomKit", StringComparison.OrdinalIgnoreCase);
-        var exeLine = exeDirIsOurs
-            ? $"rmdir /s /q \"{plan.ExeDir}\" >nul 2>&1\r\n"
-            : "";
-        if (!exeDirIsOurs) log?.Invoke($"程序目录 {plan.ExeDir} 不像 ClassroomKit 专属目录，只删程序文件、不删目录");
-        var green =
-            "@echo off\r\n" +
-            "timeout /t 2 /nobreak >nul\r\n" +
-            "taskkill /f /im ClassroomKit.Agent.exe >nul 2>&1\r\n" +
-            "schtasks /delete /tn \"ClassroomKit-Agent\" /f >nul 2>&1\r\n" +
-            // 从 MSI 版退回绿色版/改装的机器上可能还留着 SYSTEM 护航任务，只删用户任务是删不掉的。
-            "schtasks /delete /tn \"ClassroomKit-Service\" /f >nul 2>&1\r\n" +
-            "reg delete \"HKLM\\SYSTEM\\CurrentControlSet\\Services\\icssvc\\Settings\" /v WifiMaxPeers /f >nul 2>&1\r\n" +
-            "sc stop icssvc >nul 2>&1\r\n" +
-            "sc start icssvc >nul 2>&1\r\n" +
-            "timeout /t 1 /nobreak >nul\r\n" +
-            exeLine +
-            dataLine +
-            "del \"%~f0\" >nul 2>&1\r\n";
+        WaitForParent(pid);
+        StopOtherInstances();
 
-        if (!RunScript(green, out var greenError))
-            return (false, $"卸载脚本没能启动：{greenError}");
+        var keepData = args.Length > 2 && args[^1] == "1";
+        var exeDir = Path.GetDirectoryName(Paths.ExePath) ?? AppContext.BaseDirectory;
+        var script = green
+            ? BuildGreenScript(exeDir, keepData)
+            : BuildMsiScript(args.Length > 2 ? args[2] : "", keepData);
 
-        log?.Invoke($"开始卸载（{plan.Mode}）：{plan.Describe()}");
-        return (true, "正在卸载（绿色版模式）：程序会退出，目录与自启项随后被清理");
+        try
+        {
+            Directory.CreateDirectory(Paths.InstallStagingDir);
+            var path = Path.Combine(Paths.InstallStagingDir, $"finish-uninstall-{Guid.NewGuid():N}.cmd");
+            File.WriteAllText(path, script, Encoding.Default);
+
+            var psi = new ProcessStartInfo("cmd.exe", $"/c \"{path}\"")
+            {
+                UseShellExecute = true,
+                WindowStyle = ProcessWindowStyle.Hidden,
+                WorkingDirectory = Paths.InstallStagingDir
+            };
+            Process.Start(psi)?.Dispose();
+            return 0;
+        }
+        catch (Exception ex)
+        {
+            Console.WriteLine("卸载收尾失败：" + ex.Message);
+            return 1;
+        }
+    }
+
+    private static string BuildMsiScript(string productCode, bool keepData)
+    {
+        if (string.IsNullOrWhiteSpace(productCode) || !productCode.StartsWith('{'))
+        {
+            return "@echo off\r\necho 卸载失败：没有有效的产品码 >> \"" + Path.Combine(Paths.LogDir, "uninstall.log") + "\"\r\n";
+        }
+
+        var log = Path.Combine(Paths.LogDir, "uninstall-msi.log");
+        var tail = Path.Combine(Paths.LogDir, "uninstall.log");
+        var deleteData = keepData ? "" : $"rmdir /s /q \"{Paths.DataDir}\" >nul 2>&1\r\n";
+        return "@echo off\r\n" +
+               "timeout /t 2 /nobreak >nul\r\n" +
+               $"msiexec /x {productCode} /qn /norestart /l*v \"{log}\"\r\n" +
+               "set RC=%ERRORLEVEL%\r\n" +
+               $"echo %date% %time% msiexec exit %RC% >> \"{tail}\"\r\n" +
+               "if \"%RC%\"==\"0\" goto ok\r\n" +
+               "if \"%RC%\"==\"3010\" goto ok\r\n" +
+               "if \"%RC%\"==\"1605\" goto ok\r\n" +
+               $"echo 卸载失败，数据保留在 {Paths.DataDir} >> \"{tail}\"\r\n" +
+               "goto end\r\n" +
+               ":ok\r\n" + deleteData +
+               ":end\r\n" +
+               "del \"%~f0\" >nul 2>&1\r\n";
+    }
+
+    private static string BuildGreenScript(string exeDir, bool keepData)
+    {
+        var log = Path.Combine(Paths.LogDir, "uninstall.log");
+        // 只认精确的 ClassroomKit 目录，或用户手动放了 .classroomkit-portable 标记：
+        // D:\Tools 这种共用目录绝不能 rmdir /s。
+        var exact = string.Equals(Path.GetFileName(exeDir.TrimEnd('\\', '/')), "ClassroomKit", StringComparison.OrdinalIgnoreCase);
+        var marked = File.Exists(Path.Combine(exeDir, ".classroomkit-portable"));
+        var removeExe = exact || marked
+            ? $"rmdir /s /q \"{exeDir}\" >nul 2>&1\r\n"
+            : $"echo 程序目录 {exeDir} 不是 ClassroomKit 专属目录，已保留，请手动删除 >> \"{log}\"\r\n";
+        var data = keepData ? "" : $"rmdir /s /q \"{Paths.DataDir}\" >nul 2>&1\r\n";
+        return "@echo off\r\n" +
+               "timeout /t 3 /nobreak >nul\r\n" +
+               "schtasks /delete /tn \"ClassroomKit-Agent\" /f >nul 2>&1\r\n" +
+               "schtasks /delete /tn \"ClassroomKit-Service\" /f >nul 2>&1\r\n" +
+               "reg delete \"HKLM\\SYSTEM\\CurrentControlSet\\Services\\icssvc\\Settings\" /v WifiMaxPeers /f >nul 2>&1\r\n" +
+               "sc stop icssvc >nul 2>&1\r\n" +
+               "sc start icssvc >nul 2>&1\r\n" +
+               removeExe + data +
+               $"echo %date% %time% 绿色版卸载完成 >> \"{log}\"\r\n" +
+               "del \"%~f0\" >nul 2>&1\r\n";
+    }
+
+    private static void WaitForParent(int pid)
+    {
+        try
+        {
+            using var parent = Process.GetProcessById(pid);
+            parent.WaitForExit(120000);
+        }
+        catch
+        {
+            // 已经退出 / 权限不足都继续，下面还有 taskkill。
+        }
+    }
+
+    /// <summary>只杀交互会话里的实例；Session 0 的 SYSTEM 护航进程必须留着给 MSI 卸载自己收尾。</summary>
+    private static void StopOtherInstances()
+    {
+        var self = Environment.ProcessId;
+        foreach (var p in Process.GetProcessesByName("ClassroomKit.Agent"))
+        {
+            try
+            {
+                if (p.Id == self || p.SessionId == 0) continue;
+                p.Kill(entireProcessTree: true);
+                p.WaitForExit(5000);
+            }
+            catch
+            {
+                // 权限不足 / 已经退出：交给 msiexec 的 Restart Manager 处理。
+            }
+            finally
+            {
+                p.Dispose();
+            }
+        }
     }
 
     /// <summary>找出本机是否由 MSI 安装（ARP 里有 ClassroomKit 且 WindowsInstaller=1）。</summary>
@@ -124,35 +240,4 @@ public static class SelfUninstaller
         return null;
     }
 
-    private static bool RunScript(string content, out string error)
-    {
-        error = "";
-        try
-        {
-            var path = Path.Combine(Path.GetTempPath(), $"ck-uninstall-{Guid.NewGuid():N}.cmd");
-            File.WriteAllText(path, content, Encoding.Default);
-
-            // 必须提权：删 Program Files 下的目录、调 msiexec /x 都要管理员。
-            // 已经是管理员（比如从计划任务/命令行提权跑）就直接起；否则走 runas 弹一次 UAC。
-            var psi = new ProcessStartInfo("cmd.exe", $"/c \"{path}\"")
-            {
-                UseShellExecute = true,
-                WindowStyle = ProcessWindowStyle.Hidden,
-                WorkingDirectory = Path.GetTempPath()
-            };
-            if (!AdminElevation.IsElevated()) psi.Verb = "runas";
-            Process.Start(psi);
-            return true;
-        }
-        catch (System.ComponentModel.Win32Exception ex) when (ex.NativeErrorCode == 1223)
-        {
-            error = "已取消管理员授权，未卸载";
-            return false;
-        }
-        catch (Exception ex)
-        {
-            error = ex.Message;
-            return false;
-        }
-    }
 }

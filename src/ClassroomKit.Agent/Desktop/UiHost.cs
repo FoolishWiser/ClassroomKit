@@ -1,4 +1,5 @@
 using System.Windows;
+using System.Windows.Threading;
 using Microsoft.Win32;
 using Application = System.Windows.Application;
 
@@ -14,11 +15,28 @@ internal static class UiHost
     private static MainWindow? _window;
     private static EventWaitHandle? _showEvent;
     private static Board.BoardReuseWatcher? _reuseWatcher;
+    private static Exception? _windowError;
+    private static int _shuttingDown;
 
     /// <summary>主题切换后触发，参数是解析后的 Light / Dark。</summary>
     public static event Action<string>? ThemeChanged;
 
     public static bool EffectiveThemeIsDark { get; private set; }
+
+    /// <summary>面板里的破坏性操作确认：集中在这里，视图模型不直接弹系统对话框。</summary>
+    public static bool Confirm(string title, string message)
+    {
+        try
+        {
+            return System.Windows.MessageBox.Show(message, title, System.Windows.MessageBoxButton.YesNo,
+                System.Windows.MessageBoxImage.Warning) == System.Windows.MessageBoxResult.Yes;
+        }
+        catch (Exception ex)
+        {
+            Shell.CrashLog.Write("confirm", ex);
+            return false;
+        }
+    }
 
     public static void Initialize(Application app, AgentRuntime runtime, bool trayOnly = false, bool forceShow = false)
     {
@@ -109,10 +127,37 @@ internal static class UiHost
         if (_app is null || _runtime is null) return;
         if (_window is null)
         {
-            _window = new MainWindow(_runtime);
-            var created = _window;
-            created.SourceInitialized += (_, _) => Backdrop.Apply(created, EffectiveThemeIsDark);
-            ClosedHook(_window);
+            if (_windowError is not null)
+            {
+                System.Windows.MessageBox.Show(
+                    "主界面上次创建失败，主程序仍在托盘里运行。\n\n" + _windowError.GetType().Name + "：" + _windowError.Message
+                    + "\n\n请把日志（" + Shell.Paths.LogDir + "）发给维护者，或重启程序再试。",
+                    "ClassroomKit", MessageBoxButton.OK, MessageBoxImage.Warning);
+                return;
+            }
+
+            try
+            {
+                _window = new MainWindow(_runtime);
+                var created = _window;
+                created.SourceInitialized += (_, _) => Backdrop.Apply(created, EffectiveThemeIsDark);
+                ClosedHook(_window);
+            }
+            catch (Exception ex)
+            {
+                // 页面 XAML 坏掉时不能让托盘一起消失：记住错误，下次点「打开主界面」给出可读提示。
+                _windowError = ex;
+                var log = Shell.CrashLog.Write("mainwindow", ex);
+                try
+                {
+                    System.Windows.MessageBox.Show(
+                        "主界面打不开，但主程序还在托盘里运行（热点与护航空仍可用）。\n\n" + ex.GetType().Name + "：" + ex.Message
+                        + (string.IsNullOrWhiteSpace(log) ? "" : "\n\n日志：" + log),
+                        "ClassroomKit", MessageBoxButton.OK, MessageBoxImage.Error);
+                }
+                catch { }
+                return;
+            }
         }
 
         // 只有在窗口原本不可见或最小化时才抢前台并闪一下 Topmost：
@@ -179,14 +224,62 @@ internal static class UiHost
 
     public static void Shutdown()
     {
-        try
+        // 退出时如果正在保存板书，先等它收尾：保存会按键鼠，半路退出会把 Ctrl/Alt 留在按下状态。
+        // 不能在 UI 线程上 Thread.Sleep 忙等——消息循环被堵住，保存流程自己的 Dispatcher 回调也跑不了。
+        if (Interlocked.Exchange(ref _shuttingDown, 1) == 1) return;
+        var app = _app;
+        if (app is null)
         {
-            // 退出时如果正在保存板书，先等它收尾：保存会按键鼠，半路退出会把 Ctrl/Alt 留在按下状态。
-            var until = DateTime.UtcNow.AddSeconds(60);
-            while (ClassroomKit.Agent.Board.ClassInBoardSaver.IsSaving && DateTime.UtcNow < until) Thread.Sleep(200);
-            try { ClassroomKit.Agent.Board.Input.ReleaseAllInputs(); } catch { }
-            _app?.Dispatcher.Invoke(() => _app.Shutdown());
+            TryReleaseInputs();
+            return;
         }
-        catch { }
+
+        if (!app.Dispatcher.CheckAccess())
+        {
+            app.Dispatcher.BeginInvoke(new Action(() => ShutdownOnUi()));
+            return;
+        }
+
+        ShutdownOnUi();
+    }
+
+    private static void ShutdownOnUi()
+    {
+        var app = _app;
+        if (app is null) return;
+        if (_window is { } window)
+        {
+            window.IsEnabled = false;
+            window.Title = "ClassroomKit - 正在保存板书…";
+        }
+
+        var started = DateTime.UtcNow;
+        var cancelRequested = false;
+        var timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(200) };
+        timer.Tick += (_, _) =>
+        {
+            var saving = ClassroomKit.Agent.Board.ClassInBoardSaver.IsSaving;
+            var elapsed = (DateTime.UtcNow - started).TotalSeconds;
+            if (saving && !cancelRequested && elapsed < 60) return;
+
+            // 等满 60 秒还在保存：请求取消，再给 5 秒收尾；还不结束就强制退出。
+            if (saving && !cancelRequested)
+            {
+                cancelRequested = true;
+                ClassroomKit.Agent.Board.ClassInBoardSaver.CancelCurrentSave();
+                return;
+            }
+            if (saving && elapsed < 65) return;
+
+            timer.Stop();
+            TryReleaseInputs();
+            try { app.Shutdown(); } catch { }
+        };
+        timer.Start();
+    }
+
+    private static void TryReleaseInputs()
+    {
+        try { ClassroomKit.Agent.Board.Input.ReleaseAllInputs(); } catch { }
     }
 }

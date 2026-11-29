@@ -22,7 +22,7 @@ public class SaveBoardAction : ActionBase
             var settings = _store.Current;
             var reply = await _store.CreateClient().PostActionAsync("board-save", new Dictionary<string, string?>
             {
-                ["nameWithLesson"] = "1",
+                // 不传 nameWithLesson：是否按课表改名由守护进程里的配置决定，插件不覆盖
                 ["closeAfterSave"] = settings.BoardCloseAfterSave ? "1" : "0",
             });
             if (!reply.Ok)

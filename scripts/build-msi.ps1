@@ -12,12 +12,24 @@
 param(
     [string]$Dist = "",
     [string]$Out = "",
-    [string]$Version = "0.1.0",
+    [string]$Version = "",
     [string]$Wix = "wix"
 )
 
 $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent (Split-Path -Parent $MyInvocation.MyCommand.Definition)
+
+# 版本只有一个来源：Directory.Build.props。这里再写死默认值会让 MSI 的 ProductCode 按错误版本生成，
+# 打出来的包既不是当前版本、也可能和已装产品对不上。显式传 -Version 才允许覆盖。
+if (-not $Version) {
+    $propsPath = Join-Path $root "Directory.Build.props"
+    if (-not (Test-Path $propsPath)) { throw "找不到 $propsPath，无法确定版本号" }
+    $m = [regex]::Match((Get-Content $propsPath -Raw), '<Version>([^<]+)</Version>')
+    if (-not $m.Success) { throw "Directory.Build.props 里没有 <Version>" }
+    $Version = $m.Groups[1].Value.Trim()
+}
+if (-not $Version) { throw "版本号为空：请先在 Directory.Build.props 写 <Version>" }
+
 if (-not $Dist) { $Dist = Join-Path $root "dist" }
 $Dist = (Resolve-Path $Dist).Path
 if (-not $Out) { $Out = Join-Path $Dist ("ClassroomKit-" + $Version + "-x64.msi") }

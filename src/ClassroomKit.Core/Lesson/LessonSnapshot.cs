@@ -70,6 +70,12 @@ public sealed record LessonSnapshot
     /// <summary>下一节上课序号（课中为 LessonIndex + 1；课间为 LessonIndex + 1）。</summary>
     public int NextLessonIndex { get; init; }
 
+    /// <summary>
+    /// 节次是否可信：读不到 ClassIsland 的真实节次时为 false，此时 LessonIndex 一律写 0，
+    /// 文件名和提示不要写「第 N 节」（跳过被禁用的节次会让编号整体前移）。
+    /// </summary>
+    public bool OrdinalReliable { get; init; } = true;
+
     /// <summary>当前时间点（上课/课间/分割线）的开始时刻。</summary>
     public DateTimeOffset? CurrentStartAt { get; init; }
 
@@ -105,7 +111,8 @@ public sealed record LessonSnapshot
         int nextLessonIndex = 0,
         DateTimeOffset? currentStartAt = null,
         DateTimeOffset? currentEndAt = null,
-        DateTimeOffset? nextEndAt = null) => new()
+        DateTimeOffset? nextEndAt = null,
+        bool ordinalReliable = true) => new()
         {
             State = string.IsNullOrWhiteSpace(state) ? LessonStates.None : state,
             CurrentSubject = Normalize(currentSubject),
@@ -120,6 +127,7 @@ public sealed record LessonSnapshot
             CurrentStartAt = currentStartAt,
             CurrentEndAt = currentEndAt,
             NextEndAt = nextEndAt,
+            OrdinalReliable = ordinalReliable,
             PlanLoaded = planLoaded,
             Subjects = LessonSubjects.Normalize(subjects),
             At = at

@@ -79,6 +79,17 @@ internal static class ReleaseTests
             False(StartupArgs.IsTrayOnly(new[] { "--show" }), "--show 不算只到托盘");
             False(StartupArgs.IsTrayOnly(new[] { "--tray", "--show" }), "两个都给时以 --show 为准，交给 UiHost 覆盖最小化");
         });
+
+        Run("临时启动任务：XML 把程序与参数分开，带空格的安装路径不再被 schtasks 拆开", () =>
+        {
+            var xml = StartupTaskXml.Transient(@"C:\Program Files\A&B\ClassroomKit.Agent.exe", "--show", "S-1-5-21-1");
+            Contains(xml, @"<Command>C:\Program Files\A&amp;B\ClassroomKit.Agent.exe</Command>", "路径里的 & 要转义");
+            Contains(xml, "<Arguments>--show</Arguments>", "参数单独放一个元素");
+            Contains(xml, "<LogonType>InteractiveToken</LogonType>", "只在用户登录时运行");
+            Contains(xml, "PT2H", "升级安装给两小时");
+            False(xml.Contains("<AllowHardTerminate>true</AllowHardTerminate>"), "不允许到点硬杀");
+            False(xml.Contains("<Triggers>"), "临时任务不要触发器");
+        });
     }
 
     private static void AboutLinks()
