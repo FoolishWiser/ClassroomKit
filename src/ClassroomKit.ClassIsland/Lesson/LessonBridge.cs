@@ -48,6 +48,38 @@ public sealed class LessonBridge : IDisposable
     /// <summary>反射找到的档案服务类型（进程内不会变；找不到时保持 null，下次再找）。</summary>
     private static Type[]? _profileServiceTypes;
 
+    /// <summary>插件自身所在目录：随每次心跳上报，守护据此定位插件，不靠猜目录名。</summary>
+    private static readonly string PluginDirectory = FindPluginDirectory();
+
+    /// <summary>插件自身版本：manifest 读不到时守护用它判断已装版本。</summary>
+    private static readonly string PluginVersion = FindPluginVersion();
+
+    private static string FindPluginDirectory()
+    {
+        try
+        {
+            var location = typeof(LessonBridge).Assembly.Location;
+            if (string.IsNullOrWhiteSpace(location)) return AppContext.BaseDirectory.TrimEnd(Path.DirectorySeparatorChar);
+            return Path.GetDirectoryName(location) ?? AppContext.BaseDirectory.TrimEnd(Path.DirectorySeparatorChar);
+        }
+        catch
+        {
+            return AppContext.BaseDirectory.TrimEnd(Path.DirectorySeparatorChar);
+        }
+    }
+
+    private static string FindPluginVersion()
+    {
+        try
+        {
+            return typeof(LessonBridge).Assembly.GetName().Version?.ToString() ?? "";
+        }
+        catch
+        {
+            return "";
+        }
+    }
+
     private readonly PluginSettingsStore _store;
     private readonly object _gate = new();
 
@@ -160,7 +192,11 @@ public sealed class LessonBridge : IDisposable
             times.CurrentStartAt,
             times.CurrentEndAt,
             times.NextEndAt,
-            times.OrdinalReliable);
+            times.OrdinalReliable) with
+        {
+            PluginDir = PluginDirectory,
+            PluginVersion = PluginVersion
+        };
     }
 
     private sealed record LessonTimes(

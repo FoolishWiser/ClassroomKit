@@ -11,13 +11,8 @@
 
             <Border Style="{StaticResource Card}">
                 <StackPanel>
-                    <StackPanel Orientation="Horizontal">
-                        <TextBlock Text="维词自动领读" Style="{StaticResource H2}" />
-                        <Border Style="{StaticResource Pill}" Margin="10,0,0,0">
-                            <TextBlock Text="实验性" Style="{StaticResource PillText}" />
-                        </Border>
-                    </StackPanel>
-                    <TextBlock Text="复用 weici-autoread 的页面脚本：不管当前停在首页、词汇大纲还是别的书页，都会先切到「维克多产品 → 词汇 → 维词」，选中《新高中英语词汇》，再按首词和尾词勾选并开始。账号密码仍由维词自己保存，ClassroomKit 不读取。"
+                    <TextBlock Text="维词自动领读" Style="{StaticResource H2}" />
+                    <TextBlock Text="不管当前停在首页、词汇大纲还是别的书页，都会先切到「维克多产品 → 词汇 → 维词」，选中《新高中英语词汇》，再按首词和尾词勾选并开始；开启「跨分类」后会依次扫过 Unit 1-10、Unit 11-20 等全部分类。账号密码仍由维词自己保存，ClassroomKit 不读取。"
                                Style="{StaticResource Caption}" Margin="0,6,0,0" TextWrapping="Wrap" />
 
                     <Grid Margin="0,18,0,0">
@@ -45,6 +40,8 @@
                             <ColumnDefinition Width="*" />
                             <ColumnDefinition Width="12" />
                             <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="12" />
+                            <ColumnDefinition Width="*" />
                         </Grid.ColumnDefinitions>
                         <StackPanel Grid.Column="0">
                             <TextBlock Text="发音" Style="{StaticResource FieldLabel}" />
@@ -60,8 +57,15 @@
                         </StackPanel>
                         <StackPanel Grid.Column="4">
                             <TextBlock Text="试运行" Style="{StaticResource FieldLabel}" />
-                            <CheckBox Content="只走到设置页，不点开始" Margin="0,10,0,0"
+                            <CheckBox Content="只到设置页" Margin="0,10,0,0"
+                                      ToolTip="只走到领读/默写设置页，不点最后的「开始」"
                                       IsChecked="{Binding EditWeiciDryRun}" />
+                        </StackPanel>
+                        <StackPanel Grid.Column="6">
+                            <TextBlock Text="跨分类" Style="{StaticResource FieldLabel}" />
+                            <CheckBox Content="自动跨分类" Margin="0,10,0,0"
+                                      ToolTip="扫完 Unit 1-10 后继续 Unit 11-20，直到找到尾词"
+                                      IsChecked="{Binding EditWeiciCrossCategory}" />
                         </StackPanel>
                     </Grid>
 

@@ -324,7 +324,11 @@ public sealed class ApiServer
             currentStartAt: Moment(fields, "currentStartAt"),
             currentEndAt: Moment(fields, "currentEndAt"),
             nextEndAt: Moment(fields, "nextEndAt"),
-            ordinalReliable: !fields.ContainsKey("ordinalReliable") || Bool(fields, "ordinalReliable"));
+            ordinalReliable: !fields.ContainsKey("ordinalReliable") || Bool(fields, "ordinalReliable")) with
+        {
+            PluginDir = Text(fields, "pluginDir"),
+            PluginVersion = Text(fields, "pluginVersion")
+        };
     }
 
     private static bool IsOn(string text) => text is "1" or "true" or "on" or "yes";

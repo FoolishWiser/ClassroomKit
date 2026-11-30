@@ -1,4 +1,17 @@
-# ClassroomKit 1.1.3
+# ClassroomKit 1.1.4
+
+1.1.4 把维词自动领读正式化并补上跨分类，同时修静默升级重启、ClassIsland 识别与插件更新三处后台问题。只发 MSI 与 `.cipx`，schema 仍为 10。
+
+- **维词跨分类**：页面 data 里 `sortList` 是「Unit 1-10 / Unit 11-20 / … / 附录」这些分类，`unitList` 只含当前分类的 10 个单元。1.1.4 先按 `getSortList` 取分类，再逐分类调用页面自己的 `sortChange` 切过去扫描；默认开启「扫完当前分类继续下一个」，首尾词跨到下一个分类也能找到。关掉后行为与 1.1.3 相同。路由 query 会带 `activeSort`，`openUnit` 与 `scanAll` 同步改走分类参数。
+- **维词成为正式功能**：左侧导航由「实验」改为「维词」（分组「教学」），去掉「实验性」标记；页面说明写清跨分类，配置项 `weici.crossCategory` 默认 `true`。单飞、取消、试运行、`START_NOT_CONFIRMED`、`SELECT_MISMATCH`、尾词留空只领首词都保留。
+- **静默升级后真的会重启**：以前临时启动任务用纯用户名写 `<UserId>`，域账户/部分机器上 `InteractiveToken` 找不到令牌，任务 `/Run` 后没人核验进程。现在用 `WTSDomainName + WTSUserName` 转 SID 写入任务，AzureAD 等翻译失败时直接取交互会话令牌里的 SID；`/Run` 后轮询用户会话（SessionId != 0）里是否出现新的 `ClassroomKit.Agent` 进程，30 秒没出现就如实报错并留给下次登录自启；已有实例在跑时不再重复拉起、也不误报失败。
+- **ClassIsland 不再只靠目录名猜**：插件每次课表心跳带上自己的 `pluginDir` 与 `pluginVersion`（程序集所在目录与版本）。守护收到后记录连接时间（3 分钟有效期），并优先按自报目录定位插件；解析失败才退回原来的进程/目录扫描。自报目录还要通过 UNC/联接点、根目录、以及「确实有进程从这里加载了插件 DLL」三项检查，避免被伪造心跳指向任意路径。
+- **区分「没装」和「装了但没定位到」**：状态里新增 `PluginConnected` / `PluginConnectedAt` / `PluginReportedVersion` / `PluginDir`；已收到心跳但没定位到目录时，文案是「已连接 ClassIsland，但没定位到插件目录」，点「立即更新插件」会按自报目录重试。
+- **插件更新链路**：心跳目录变化时在后台立刻重探一次，不等 5 分钟缓存；`manifest.yml` 读不到时用插件自报版本兜底，避免已装却显示可安装。
+- **维词跨分类加固**：找到首尾词就停止继续扫后面的分类；分类接口缺失或全部分类读取失败时分别报 `CATEGORY_API_MISSING` / `CATEGORY_FAILED`，不再只报「没找到词」；跨分类时页面脚本超时放宽到 15 分钟，超时/取消都会新开连接请求停止。
+- 测试 233 项全部通过；Agent 与插件构建 0 error（仅既有 WFAC010 / AVLN3001 警告）。
+
+## 历史：1.1.3
 
 1.1.3 更新「实验」页的维词自动领读：不再要求老师先手动停在维克多词表页，程序会自己切到「维克多产品 → 词汇 → 维词」，选中《新高中英语词汇》，再从 Unit1 起逐单元读取词表；切单元优先走 Vue Router，减少停在旧词表。只发 MSI 与 `.cipx`，schema 仍为 10。
 

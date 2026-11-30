@@ -76,6 +76,12 @@ public sealed record LessonSnapshot
     /// </summary>
     public bool OrdinalReliable { get; init; } = true;
 
+    /// <summary>插件自报的所在目录（守护用它定位插件，不依赖目录名扫描）。</summary>
+    public string? PluginDir { get; init; }
+
+    /// <summary>插件自报的版本号（读不到 manifest 时兜底用）。</summary>
+    public string? PluginVersion { get; init; }
+
     /// <summary>当前时间点（上课/课间/分割线）的开始时刻。</summary>
     public DateTimeOffset? CurrentStartAt { get; init; }
 

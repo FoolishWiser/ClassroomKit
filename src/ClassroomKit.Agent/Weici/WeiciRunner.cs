@@ -91,8 +91,11 @@ public sealed class WeiciRunner
             JsonSerializer.Serialize(config.LastWord) + ",{" +
             "pron:" + JsonSerializer.Serialize(config.Pron) + "," +
             "loop:" + JsonSerializer.Serialize(config.Loop) + "," +
+            "crossCategory:" + (config.CrossCategory ? "true" : "false") + "," +
             "dryRun:" + (config.DryRun ? "true" : "false") + "}); return JSON.stringify(r); })()";
 
+        // 跨分类最多要翻 85 个单元，240 秒不够；超时后页面可能已经进入设置页，所以取消/超时都要尽力停一次。
+        var timeoutMs = config.CrossCategory ? 900000 : 240000;
         Exception? last = null;
         foreach (var ws in order)
         {
@@ -102,7 +105,7 @@ public sealed class WeiciRunner
             {
                 await cdp.ConnectAsync(ws, ct).ConfigureAwait(false);
                 await cdp.EvalAsync(js, false, 8000, ct).ConfigureAwait(false);
-                var raw = await cdp.EvalAsync(expression, true, 240000, ct).ConfigureAwait(false);
+                var raw = await cdp.EvalAsync(expression, true, timeoutMs, ct).ConfigureAwait(false);
                 var parsed = Parse(raw);
                 if (parsed.Code is "NEED_LOGIN" or "NO_VICTOR_PAGE")
                 {
@@ -114,16 +117,16 @@ public sealed class WeiciRunner
             }
             catch (OperationCanceledException)
             {
-                // ct 取消时页面里的 start() 还在跑：单独发一次 stop，避免取消后它继续点开始。
-                await TryStopAsync(cdp).ConfigureAwait(false);
+                // ct 取消时页面里的 start() 还在跑：原连接已被取消，必须新开一条连接发 stop。
+                await TryStopAsync(ws).ConfigureAwait(false);
                 throw;
             }
             catch (TimeoutException ex)
             {
-                // 页面脚本超时也可能已经点过「开始」：先请求停止，别让它在后台继续领读。
-                await TryStopAsync(cdp).ConfigureAwait(false);
+                // 页面脚本超时也可能已经点过「开始」：用新连接请求停止，别让它在后台继续领读。
+                await TryStopAsync(ws).ConfigureAwait(false);
                 last = ex;
-                log("页面脚本超时，已请求停止：" + ex.Message);
+                log("页面脚本超时，已请求停止（页面可能仍在执行，请先在维词里点停止再重试）：" + ex.Message);
             }
             catch (Exception ex)
             {
@@ -135,14 +138,16 @@ public sealed class WeiciRunner
         return WeiciResult.Fail("FAILED", last?.Message ?? "没有窗口能执行领读");
     }
 
-    private static async Task TryStopAsync(WeiciCdp cdp)
+    private static async Task TryStopAsync(string webSocketUrl)
     {
         try
         {
-            using var stopCts = new CancellationTokenSource(1500);
+            using var cdp = new WeiciCdp();
+            using var stopCts = new CancellationTokenSource(3000);
+            await cdp.ConnectAsync(webSocketUrl, stopCts.Token).ConfigureAwait(false);
             await cdp.EvalAsync("window.__WAR.stop()", false, 1500, stopCts.Token).ConfigureAwait(false);
         }
-        catch { /* 连接已断时尽力而为 */ }
+        catch { /* 页面已关闭或端口已断时尽力而为 */ }
     }
 
     private static WeiciResult Parse(string raw)
@@ -188,6 +193,8 @@ public sealed class WeiciRunner
         "BOOK_LIST_FAILED" => "读取书籍列表失败；请确认维词已登录后重试",
         "NO_BOOK_CHANGE" => "当前维词版本不支持自动切书；请手动切到维词页后重试",
         "BOOK_CHANGE_FAILED" => "自动切换到《新高中英语词汇》失败；请手动切到维词页后重试",
+        "CATEGORY_API_MISSING" => "这个维词版本没有切换分类的接口；请关掉「自动跨分类」或手动切到目标分类后重试",
+        "CATEGORY_FAILED" => "读取维词分类失败；请确认网络和登录状态后重试",
         "NO_DIALOG" => "没有弹出「领读/默写设置」对话框",
         "NEED_DEBUG_PORT" => "维词已经运行但没有调试端口，请先完全退出再重试",
         "NO_APP" => "找不到或启动不了维词主程序",

@@ -243,6 +243,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
     private string _editWeiciPron = "英美混音";
     private string _editWeiciLoop = "1次";
     private bool _editWeiciDryRun = true;
+    private bool _editWeiciCrossCategory = true;
     private string _weiciLog = "";
     private bool _weiciRunning;
     private CancellationTokenSource? _weiciCts;
@@ -258,10 +259,10 @@ public sealed class MainViewModel : ObservableObject, IDisposable
             new NavItem(PageHotspot, "热点与网络", "\uE701", "监控"),
             new NavItem(PageLesson, "课表", "\uE787", "监控"),
             new NavItem(PageBoard, "板书", "\uE7C3", "监控"),
+            new NavItem(PageLab, "维词", "\uE74C", "教学"),
             new NavItem(PageUpdate, "升级", "\uE895", "维护"),
             new NavItem(PageDiagnose, "自检与日志", "\uE9D9", "维护"),
             new NavItem(PageAdvanced, "高级", "\uE7EF", "维护"),
-            new NavItem(PageLab, "实验", "\uE74C", "维护"),
             new NavItem(PageSettings, "设置", "\uE713", "维护"),
             new NavItem(PageAbout, "关于", "\uE946", "维护")
         };
@@ -538,7 +539,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
 
     public IReadOnlyList<NavItem> Pages { get; }
 
-    /// <summary>左侧导航（按「监控 / 维护」分组）。</summary>
+    /// <summary>左侧导航（按「监控 / 教学 / 维护」分组，分组顺序取首次出现）。</summary>
     public ICollectionView PagesView { get; }
 
     public string PageKey
@@ -599,7 +600,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         PageHotspot => "热点开关、密码与设备容量",
         PageLesson => "课表、自动保存与生效科目",
         PageBoard => "保存、科目文件夹、续用提示与清屏",
-        PageLab => "维词自动领读等实验功能",
+        PageLab => "跨分类自动领读与运行日志",
         PageUpdate => "版本、安装包与 ClassIsland 插件",
         PageDiagnose => "一键体检与实时日志",
         PageAdvanced => "按科目记住老师习惯，冲突时自动让路",
@@ -943,7 +944,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
             or nameof(EditSkipBreakNames) => DirtyLesson,
         nameof(EditWeiciAppPath) or nameof(EditWeiciPort) or nameof(EditWeiciFirstWord)
             or nameof(EditWeiciLastWord) or nameof(EditWeiciPron) or nameof(EditWeiciLoop)
-            or nameof(EditWeiciDryRun) => DirtyWeici,
+            or nameof(EditWeiciDryRun) or nameof(EditWeiciCrossCategory) => DirtyWeici,
         nameof(EditCloseToTray) or nameof(EditStartMinimized) or nameof(EditTheme) => DirtyUi,
         nameof(EditAutoInstall) or nameof(EditCheckOnBoot) or nameof(EditInstallWindow)
             or nameof(EditUpdatePlugin) => DirtyUpdate,
@@ -1167,6 +1168,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
                 EditWeiciPron = c.Weici.Pron;
                 EditWeiciLoop = c.Weici.Loop;
                 EditWeiciDryRun = c.Weici.DryRun;
+                EditWeiciCrossCategory = c.Weici.CrossCategory;
             }
 
             if (!IsDirty(DirtyUi))
@@ -1826,6 +1828,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         var pron = EditWeiciPron ?? "英美混音";
         var loop = EditWeiciLoop ?? "1次";
         var dryRun = EditWeiciDryRun;
+        var crossCategory = EditWeiciCrossCategory;
         try
         {
             await _rt.Config.MutateAsync(c =>
@@ -1837,6 +1840,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
                 c.Weici.Pron = pron;
                 c.Weici.Loop = loop;
                 c.Weici.DryRun = dryRun;
+                c.Weici.CrossCategory = crossCategory;
                 c.Weici.Normalize();
             });
         }
@@ -1910,6 +1914,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
     public string EditWeiciPron { get => _editWeiciPron; set => SetDirty(ref _editWeiciPron, value); }
     public string EditWeiciLoop { get => _editWeiciLoop; set => SetDirty(ref _editWeiciLoop, value); }
     public bool EditWeiciDryRun { get => _editWeiciDryRun; set => SetDirty(ref _editWeiciDryRun, value); }
+    public bool EditWeiciCrossCategory { get => _editWeiciCrossCategory; set => SetDirty(ref _editWeiciCrossCategory, value); }
     public string WeiciLog { get => _weiciLog; private set => Set(ref _weiciLog, value); }
     public bool WeiciRunning { get => _weiciRunning; private set => Set(ref _weiciRunning, value); }
     public IReadOnlyList<string> WeiciPronOptions { get; } = new[] { "英美混音", "美音", "英音" };

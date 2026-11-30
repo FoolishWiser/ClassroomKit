@@ -92,8 +92,20 @@ public sealed class AgentRuntime : IDisposable
 
         Api.SaveBoardNamed = SaveBoardNamed;
         Api.GetLesson = Lesson.Status;
-        Api.AcceptLesson = Lesson.Accept;
-        Api.ClearLesson = Lesson.Clear;
+        Api.AcceptLesson = snapshot =>
+        {
+            var result = Lesson.Accept(snapshot);
+            // 心跳里带着插件自己的目录/版本：这是「插件确实在运行」的正面证据，用来定位插件目录。
+            if (snapshot?.PluginDir is { Length: > 0 } dir)
+                Update.NotePluginHeartbeat(dir, snapshot.PluginVersion, snapshot.At);
+            return result;
+        };
+        Api.ClearLesson = () =>
+        {
+            // 插件断开/课表被关掉：立刻撤销“已连接”，而不是再当 3 分钟心跳有效。
+            Update.ClearPluginHeartbeat();
+            Lesson.Clear();
+        };
         Api.GetBoardAutoSave = () => AutoSave.State;
         Api.BoardAutoSaveAction = AutoSaveAction;
         Api.Diagnose = _ => Task.FromResult(Diagnostics.Build(this));

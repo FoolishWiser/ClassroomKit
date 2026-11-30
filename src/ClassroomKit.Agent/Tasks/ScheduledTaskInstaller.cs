@@ -154,10 +154,14 @@ public static class ScheduledTaskInstaller
     /// <param name="trayOnly">为 true 时带 --tray：装完/升级完只进托盘，不把主界面弹到老师面前。</param>
     public static (bool Ok, string Message) StartInUserSession(string exePath, bool trayOnly = true, bool showMain = false)
     {
-        var user = ConsoleUser();
-        if (string.IsNullOrWhiteSpace(user))
+        var account = ConsoleUser();
+        if (string.IsNullOrWhiteSpace(account))
             return (false, "当前没有已登录的桌面用户，跳过立即启动（下次登录会自动启动）");
 
+        // 任务计划程序用纯用户名 + InteractiveToken 在某些机器上找不到交互令牌（域账户尤其明显），
+        // 写成 SID 就不依赖名称解析。解析失败再退回「域\用户」。
+        var user = ResolveUserSid(account);
+        var before = UserInstanceIds();
         const string temp = "ClassroomKit-Agent-Start";
         var xmlPath = Path.Combine(Path.GetTempPath(), $"classroomkit-start-{Guid.NewGuid():N}.xml");
         try
@@ -171,12 +175,31 @@ public static class ScheduledTaskInstaller
             if (create.Code != 0) return (false, $"临时任务创建失败（{create.Code}）：{create.Output}");
 
             var run = Run("schtasks.exe", $"/Run /TN \"{temp}\"");
-            // 等进程真正起来再删任务：/Run 只是把任务排进队列，立刻删除有概率把刚排的这次运行一起取消。
-            Thread.Sleep(800);
+            if (run.Code != 0)
+            {
+                Run("schtasks.exe", $"/Delete /TN \"{temp}\" /F");
+                return (false, $"启动失败（{run.Code}）：{run.Output}");
+            }
+
+            // 已经有用户会话实例时，任务里的新进程会撞上单实例互斥体后立即退出；
+            // 这不是失败，旧代码却会等 25 秒再报“没有出现新进程”，把安装拖长并误报。
+            if (before.Count > 0)
+            {
+                Run("schtasks.exe", $"/Delete /TN \"{temp}\" /F");
+                return (true, $"{account} 的桌面会话里已有实例在运行，没有重复拉起");
+            }
+
+            // /Run 只表示「已排进队列」。必须真的等到用户会话里出现新进程，否则升级后就是没人拉起。
+            // 任务配置是 IgnoreNew，第一次实例启动慢时再 /Run 只会报“已在运行”，所以改为一次等足 30 秒。
+            var started = WaitForNewUserInstance(before, TimeSpan.FromSeconds(30));
+            if (!started)
+            {
+                Run("schtasks.exe", $"/Delete /TN \"{temp}\" /F");
+                return (false, $"任务已提交（{run.Code}）但 30 秒内用户会话里没有出现新进程；下次登录会自动启动");
+            }
+
             Run("schtasks.exe", $"/Delete /TN \"{temp}\" /F");
-            return run.Code == 0
-                ? (true, $"已在 {user} 的桌面会话启动（{(showMain ? "主界面" : trayOnly ? "托盘" : "主界面")}）")
-                : (false, $"启动失败（{run.Code}）：{run.Output}");
+            return (true, $"已在 {account} 的桌面会话启动（{(showMain ? "主界面" : trayOnly ? "托盘" : "主界面")}）");
         }
         catch (Exception ex)
         {
@@ -188,25 +211,18 @@ public static class ScheduledTaskInstaller
         }
     }
 
-    /// <summary>当前 console（交互桌面）会话的用户名；没人登录就返回 null。</summary>
+    /// <summary>当前 console（交互桌面）会话的账户，形如 DOMAIN\user；没人登录就返回 null。</summary>
     public static string? ConsoleUser()
     {
         try
         {
             var sessionId = WTSGetActiveConsoleSessionId();
             if (sessionId == uint.MaxValue || sessionId == 0) return null;
-            if (!WTSQuerySessionInformationW(IntPtr.Zero, (int)sessionId, WtsUserName, out var buffer, out var bytes))
-                return null;
-            try
-            {
-                if (bytes <= 2 || buffer == IntPtr.Zero) return null;
-                var name = Marshal.PtrToStringUni(buffer)?.Trim();
-                return string.IsNullOrWhiteSpace(name) ? null : name;
-            }
-            finally
-            {
-                if (buffer != IntPtr.Zero) WTSFreeMemory(buffer);
-            }
+
+            var name = SessionString(sessionId, WtsUserName);
+            if (string.IsNullOrWhiteSpace(name)) return null;
+            var domain = SessionString(sessionId, WtsDomainName);
+            return string.IsNullOrWhiteSpace(domain) ? name : domain + "\\" + name;
         }
         catch
         {
@@ -214,7 +230,101 @@ public static class ScheduledTaskInstaller
         }
     }
 
+    private static string? SessionString(uint sessionId, int infoClass)
+    {
+        if (!WTSQuerySessionInformationW(IntPtr.Zero, (int)sessionId, infoClass, out var buffer, out var bytes))
+            return null;
+        try
+        {
+            if (bytes <= 2 || buffer == IntPtr.Zero) return null;
+            return Marshal.PtrToStringUni(buffer)?.Trim();
+        }
+        finally
+        {
+            if (buffer != IntPtr.Zero) WTSFreeMemory(buffer);
+        }
+    }
+
+    /// <summary>账户名转 SID；AzureAD/名称解析失败时直接取当前会话令牌里的 SID，再不行才退回账户名。</summary>
+    private static string ResolveUserSid(string account)
+    {
+        try
+        {
+            var sid = new System.Security.Principal.NTAccount(account)
+                .Translate(typeof(System.Security.Principal.SecurityIdentifier));
+            return sid.Value;
+        }
+        catch
+        {
+            return TrySessionSid() ?? account;
+        }
+    }
+
+    /// <summary>从交互桌面会话的用户令牌读 SID：AzureAD 账户的 DOMAIN\user@x 无法用 NTAccount 翻译，但令牌里一定有 SID。</summary>
+    private static string? TrySessionSid()
+    {
+        var sessionId = WTSGetActiveConsoleSessionId();
+        if (sessionId == uint.MaxValue || sessionId == 0) return null;
+        if (!WTSQueryUserToken(sessionId, out var token)) return null;
+        try
+        {
+            using var identity = new System.Security.Principal.WindowsIdentity(token);
+            return identity.User?.Value;
+        }
+        catch
+        {
+            return null;
+        }
+        finally
+        {
+            CloseHandle(token);
+        }
+    }
+
+    /// <summary>用户会话（SessionId != 0）里正在跑的 ClassroomKit.Agent 进程 Id。</summary>
+    private static HashSet<int> UserInstanceIds()
+    {
+        var ids = new HashSet<int>();
+        try
+        {
+            foreach (var process in Process.GetProcessesByName("ClassroomKit.Agent"))
+            {
+                using (process)
+                {
+                    try
+                    {
+                        if (process.SessionId != 0) ids.Add(process.Id);
+                    }
+                    catch
+                    {
+                        // 进程可能在枚举后退出；忽略
+                    }
+                }
+            }
+        }
+        catch
+        {
+            // 枚举失败按「没有进程」处理，后面等待会失败并如实报错
+        }
+
+        return ids;
+    }
+
+    private static bool WaitForNewUserInstance(HashSet<int> before, TimeSpan timeout)
+    {
+        var deadline = DateTime.UtcNow + timeout;
+        while (DateTime.UtcNow < deadline)
+        {
+            foreach (var id in UserInstanceIds())
+                if (!before.Contains(id)) return true;
+            Thread.Sleep(250);
+        }
+
+        return false;
+    }
+
     private const int WtsUserName = 5;
+    private const int WtsDomainName = 7;
 
     // 失败时返回 0xFFFFFFFF
     [DllImport("kernel32.dll")]
@@ -226,6 +336,14 @@ public static class ScheduledTaskInstaller
 
     [DllImport("wtsapi32.dll")]
     private static extern void WTSFreeMemory(IntPtr buffer);
+
+    [DllImport("wtsapi32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool WTSQueryUserToken(uint sessionId, out IntPtr token);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool CloseHandle(IntPtr handle);
 
     /// <summary>立即启动一次（还原卡擦掉任务后由 ClassIsland 触发 --ensure 也能兜住）。</summary>
     public static (bool Ok, string Message) RunNow()
@@ -367,12 +485,13 @@ public static class ScheduledTaskInstaller
         var stderr = proc.StandardError.ReadToEndAsync();
 
         // 限时等退出：schtasks 卡住时绝不能再无限挂住调用线程（以前是读完才等 20 秒）。
-        if (!proc.WaitForExit(5000))
+        // 负载高的机器上 schtasks 创建/运行任务可能超过 5 秒；给 15 秒，避免把成功当成失败。
+        if (!proc.WaitForExit(15000))
         {
             try { proc.Kill(entireProcessTree: true); } catch { /* 可能已经自己退了 */ }
             proc.WaitForExit(2000);
             // Kill 之后再收流，正常会立刻拿到 EOF；收流本身也限时，绝不变成死等。
-            return (-1, (ReadPending(stdout, stderr) + "（schtasks 超时 5 秒，已终止）").Trim());
+            return (-1, (ReadPending(stdout, stderr) + "（schtasks 超时 15 秒，已终止）").Trim());
         }
 
         // 只有确认已退出才能读 ExitCode：超时后读会抛 InvalidOperationException。

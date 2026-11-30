@@ -57,8 +57,19 @@ public sealed class PluginInstaller
     public PluginInstaller(AppLog? log = null) => _log = log;
 
     /// <summary>本机是否装了 ClassIsland，以及它的插件目录在哪。</summary>
-    public PluginLocation Detect()
+    /// <param name="reportedDir">
+    /// 插件心跳自报的目录。ClassIsland 便携版或自定义安装位置不在常见根目录下，
+    /// 靠目录名扫描永远找不到；插件自己报上来的位置是最可靠的定位依据。
+    /// </param>
+    public PluginLocation Detect(string? reportedDir = null)
     {
+        var reported = TryReported(reportedDir);
+        if (reported is not null)
+        {
+            _log?.Info($"按插件心跳自报目录定位到 ClassIsland 插件：{reported.Dir}（{reported.Source}）");
+            return reported;
+        }
+
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var watch = Stopwatch.StartNew();
         PluginLocation? best = null;
@@ -233,6 +244,117 @@ public sealed class PluginInstaller
         }
 
         return list;
+    }
+
+    /// <summary>按插件自报目录定位：自报的是插件目录本身，或它的 ClassIsland 根目录都接受。</summary>
+    private static PluginLocation? TryReported(string? reportedDir)
+    {
+        if (string.IsNullOrWhiteSpace(reportedDir)) return null;
+
+        var full = SafeFullPath(reportedDir.Trim());
+        if (full is null || !Directory.Exists(full)) return null;
+        if (IsUnsafeLocation(full)) return null;
+
+        var isPluginDir = File.Exists(Path.Combine(full, "ClassroomKit.ClassIsland.dll")) ||
+                          File.Exists(Path.Combine(full, "manifest.yml"));
+        if (!isPluginDir)
+        {
+            // 自报的可能是 ClassIsland 根目录：按常规布局往下找一层。
+            return TrustReported(TryLocate(full, "ClassIsland 插件心跳"));
+        }
+
+        // 只能往真正的 ClassIsland 安装根目录里解压。心跳请求来自本机进程，
+        // 但配置/令牌目录普通用户可写；不校验根目录就可能被指向任意路径。
+        var root = FindRootForPlugin(full);
+        if (IsUnsafeLocation(root) || !LooksLikeClassIslandRoot(root)) return null;
+        if (!IsPluginLoadedFrom(full)) return null;
+
+        return BuildLocation(root, full, "ClassIsland 插件心跳");
+    }
+
+    /// <summary>自报目录必须同时满足：不是 UNC/联接点、根目录像 ClassIsland、插件确实从该目录被进程加载。</summary>
+    private static PluginLocation? TrustReported(PluginLocation? location)
+    {
+        if (location is null || !location.CanInstall) return null;
+        var dir = location.Dir!;
+        var root = location.Root ?? "";
+        if (IsUnsafeLocation(dir) || IsUnsafeLocation(root)) return null;
+        if (!LooksLikeClassIslandRoot(root)) return null;
+        return IsPluginLoadedFrom(dir) ? location : null;
+    }
+
+    /// <summary>拒绝 UNC 与重解析点：前者会让 SYSTEM 发 SMB 认证，后者能把写入重定向到任意目录。</summary>
+    private static bool IsUnsafeLocation(string path)
+    {
+        if (string.IsNullOrWhiteSpace(path)) return true;
+        if (path.StartsWith(@"\\", StringComparison.Ordinal)) return true;
+        try
+        {
+            return (File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0;
+        }
+        catch
+        {
+            return true;
+        }
+    }
+
+    /// <summary>本机是否有进程从该目录加载了 ClassroomKit.ClassIsland.dll（心跳无法伪造这一点）。</summary>
+    private static bool IsPluginLoadedFrom(string pluginDir)
+    {
+        try
+        {
+            foreach (var process in Process.GetProcesses())
+            {
+                using (process)
+                {
+                    try
+                    {
+                        foreach (ProcessModule module in process.Modules)
+                        {
+                            if (!string.Equals(module.ModuleName, "ClassroomKit.ClassIsland.dll", StringComparison.OrdinalIgnoreCase))
+                                continue;
+                            var dir = Path.GetDirectoryName(module.FileName);
+                            if (string.Equals(dir, pluginDir, StringComparison.OrdinalIgnoreCase)) return true;
+                        }
+                    }
+                    catch
+                    {
+                        // 没有权限读这个进程的模块：换下一个
+                    }
+                }
+            }
+        }
+        catch
+        {
+            // 枚举失败按不可信处理，退回常规扫描
+        }
+
+        return false;
+    }
+
+    /// <summary>根目录里必须有 ClassIsland 主程序，才算可信的插件落点。</summary>
+    private static bool LooksLikeClassIslandRoot(string root) =>
+        File.Exists(Path.Combine(root, "ClassIsland.exe")) ||
+        File.Exists(Path.Combine(root, "ClassIsland.Desktop.exe"));
+
+    /// <summary>从插件目录反推 ClassIsland 根目录：…\Plugins\id 或 …\data\Plugins\id。</summary>
+    private static string FindRootForPlugin(string pluginDir)
+    {
+        try
+        {
+            var plugins = Directory.GetParent(pluginDir);
+            if (plugins is null || !string.Equals(plugins.Name, "Plugins", StringComparison.OrdinalIgnoreCase))
+                return Directory.GetParent(pluginDir)?.FullName ?? pluginDir;
+
+            var root = plugins.Parent;
+            if (root is not null && string.Equals(root.Name, "data", StringComparison.OrdinalIgnoreCase))
+                root = root.Parent;
+            return root?.FullName ?? pluginDir;
+        }
+        catch
+        {
+            return pluginDir;
+        }
     }
 
     private static PluginLocation? TryLocate(string root, string source)

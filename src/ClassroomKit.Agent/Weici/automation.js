@@ -102,6 +102,9 @@
 
   // 学校统一用的书；找不到同名书时退回书单第一本，避免直接失败。
   var BOOK_NAME = '\u65b0\u9ad8\u4e2d\u82f1\u8bed\u8bcd\u6c47';
+  // sortList 是“当前这本书”的分类；切书后旧分类 id 不能继续用。
+  var sortBookId = 0;
+  var sortDirty = false;
   function findWeiciChild(tabList) {
     var hit = null;
     for (var i = 0; i < (tabList || []).length; i++) {
@@ -115,20 +118,75 @@
     }
     return hit;
   }
-  function routeQuery(ctx, unitId) {
-    return { productId: ctx.productId, activeBook: ctx.bookId, activeUnit: unitId, activeContent: ctx.contentId, activeContentType: ctx.ctype };
+  function routeQuery(ctx, unitId, sortId) {
+    var q = { productId: ctx.productId, activeBook: ctx.bookId, activeUnit: unitId, activeContent: ctx.contentId, activeContentType: ctx.ctype };
+    // 分类也走路由参数：不带 activeSort 时页面会回到第一个分类，跨分类选词就会点到别的单元。
+    if (sortId) q.activeSort = sortId;
+    return q;
   }
-  async function goUnit(p, ctx, unitId) {
+  async function goUnit(p, ctx, unitId, sortId) {
     // 优先走 Vue Router：hash 直改有时不会触发当前组件重新取词。
     if (p && p.$router && p.$router.push) {
       try {
-        var res = p.$router.push({ path: '/victor/weici/word', query: routeQuery(ctx, unitId) });
+        var res = p.$router.push({ path: '/victor/weici/word', query: routeQuery(ctx, unitId, sortId) });
         if (res && res.then) await res;
         return 'router';
       } catch (e) { log('router.push 失败，改用 hash: ' + e); }
     }
-    location.hash = unitHash(ctx, unitId);
+    location.hash = unitHash(ctx, unitId, sortId);
     return 'hash';
+  }
+  function categoryId(c) { return +(c && (c.catalog_id || c.id)) || 0; }
+  function categoryName(c) { return String((c && (c.catalog_name || c.name || c.group_name)) || '').trim(); }
+  function unitOf(u) { return { id: u.catalog_id || u.id, name: unitLabel(u.catalog_name || u.name) }; }
+  async function loadCategories(p, bookId) {
+    if (!p) return [];
+    var book = +bookId || 0;
+    // sortList 属于哪本书要记住：切书后旧分类的 unitList 全是空的，拿旧 id 扫会一个词都读不到。
+    if ((sortDirty || !(p.sortList || []).length) && p.isShowSort && typeof p.getSortList === 'function') {
+      try {
+        await p.getSortList();
+        sortBookId = book;
+        sortDirty = false;
+      } catch (e) { log('读取分类失败: ' + e); }
+    }
+    if (!(p.sortList || []).length) return [];
+    if (sortBookId && book && sortBookId !== book) {
+      log('分类缓存属于另一本书（' + sortBookId + ' != ' + book + '），本次只扫当前分类');
+      return [];
+    }
+    if (!sortBookId) sortBookId = book;
+    var out = [];
+    (p.sortList || []).forEach(function (c) {
+      var id = categoryId(c);
+      if (id) out.push({ id: id, name: categoryName(c) || ('分类 ' + id) });
+    });
+    return out;
+  }
+  // 只把页面切到某个分类并重新取单元；返回 false 表示这个分类读失败。
+  function categoryApiMissing(p) {
+    var e = new Error('这个维词版本没有 getUnitList，无法切换分类');
+    e.code = 'CATEGORY_API_MISSING';
+    return e;
+  }
+  async function selectCategory(p, sortId) {
+    if (!sortId || String(p.activeSort) === String(sortId)) {
+      if (!(p.unitList || []).length) {
+        if (typeof p.getUnitList !== 'function') throw categoryApiMissing(p);
+        try { await p.getUnitList(); } catch (e) { log('读取当前分类单元失败: ' + e); return false; }
+      }
+      return true;
+    }
+    // 页面自己的 sortChange 会同步刷新单元、内容和路由；只改 activeSort 会留下上一分类的内容列表。
+    if (typeof p.sortChange !== 'function' && typeof p.getUnitList !== 'function') throw categoryApiMissing(p);
+    try {
+      if (typeof p.sortChange === 'function') await p.sortChange({ value: sortId });
+      else { p.activeSort = sortId; await p.getUnitList(); }
+    } catch (e) { log('切换到分类 ' + sortId + ' 失败: ' + e); return false; }
+    if (typeof p.getUnitList === 'function' && !(p.unitList || []).length) {
+      try { await p.getUnitList(); } catch (e) { log('切换后读取分类单元失败: ' + e); return false; }
+    }
+    return String(p.activeSort) === String(sortId);
   }
   async function ensureWeici(p) {
     // 不管当前停在首页、词汇大纲还是别的书，都切到「维克多产品 → 词汇 → 维词」。
@@ -167,6 +225,8 @@
     if (!alreadyHere) {
       switched = true;
       if (typeof p.bookChange !== 'function') return { ok: false, code: 'NO_BOOK_CHANGE', book: book.product_name };
+      // 切书会换掉分类与单元，旧 sortList 的 id 不能再用。
+      sortDirty = true;
       try {
         await p.bookChange({ value: book.product_id, productReplaceId: book.knowledge_flag });
       } catch (e) {
@@ -176,27 +236,37 @@
       if (p.activeBookImgUrl == null) p.activeBookImgUrl = '';
       if (p.eBookFlag == null) p.eBookFlag = false;
       if (p.experienceFlag == null) p.experienceFlag = false;
-      var u0 = (p.unitList || [])[0];
-      if (!u0) return { ok: false, code: 'NO_UNITS', book: book.product_name };
+      // 不能只等 wordVm 的 catalogId：bookChange 返回后 unitList 可能还是上一本书的，
+      // 旧首单元恰好已有词，会立刻“满足”等待条件，后面拿到的却是旧书单元表。
       var loaded = await waitUntil(function () {
+        if (String(p.activeBook) !== String(book.product_id)) return null;
+        var first = (p.unitList || [])[0];
+        if (!first) return null;
         var c = wordVm();
-        if (!c || String(c.catalogId) !== String(u0.catalog_id)) return null;
+        if (!c || String(c.catalogId) !== String(first.catalog_id)) return null;
         return (c.allDataList || []).length ? c : null;
       }, 15000);
-      log('跳转维词页: productId=' + pid + ' book=' + book.product_id + ' unit=' + u0.catalog_id);
-      if (!loaded) return { ok: false, code: 'UNIT_NOT_LOADED', book: book.product_name, unit: u0.catalog_name };
+      var firstUnit = (p.unitList || [])[0];
+      log('跳转维词页: productId=' + pid + ' book=' + book.product_id + ' unit=' + (firstUnit ? firstUnit.catalog_id : '?'));
+      if (!loaded) return { ok: false, code: 'UNIT_NOT_LOADED', book: book.product_name, unit: firstUnit ? firstUnit.catalog_name : '' };
     }
 
-    var units = p.unitList || [];
-    if (!units.length) return { ok: false, code: 'NO_UNITS', book: book.product_name };
+    // loadCategories 可能刷新 sortList 并重置 activeSort：units 必须在这之后再取。
     var ctx = readCtx(p);
     // 刚切过书时 hash 里可能还是旧 productId/bookId，以刚选中的为准。
     ctx.productId = pid;
     // 以刚选中的书为准，不读可能还没刷新的 p.activeBook。
     ctx.bookId = +(book.product_id);
     if (switched) { ctx.contentId = 0; ctx.ctype = 1; }
-    ctx.units = units.map(function (u) { return { id: u.catalog_id, name: unitLabel(u.catalog_name) }; });
-    return { ok: true, ctx: ctx, book: book.product_name, bookId: ctx.bookId, pid: pid, unit: units[0].catalog_name };
+    ctx.categories = await loadCategories(p, ctx.bookId);
+    ctx.activeSort = +p.activeSort || 0;
+    var units = p.unitList || [];
+    if (!units.length) return { ok: false, code: 'NO_UNITS', book: book.product_name };
+    ctx.units = units.map(unitOf);
+    return {
+      ok: true, ctx: ctx, book: book.product_name, bookId: ctx.bookId, pid: pid,
+      unit: units[0].catalog_name, categories: ctx.categories.length
+    };
   }
 
   function readCtx(p) {
@@ -208,15 +278,15 @@
       ctype: +(q.activeContentType || p.activeContentType || 1)
     };
   }
-  function unitHash(ctx, unitId) {
+  function unitHash(ctx, unitId, sortId) {
     return '#/victor/weici/word?productId=' + ctx.productId + '&activeBook=' + ctx.bookId + '&activeUnit=' + unitId +
-      '&activeContent=' + ctx.contentId + '&activeContentType=' + ctx.ctype;
+      '&activeContent=' + ctx.contentId + '&activeContentType=' + ctx.ctype + (sortId ? '&activeSort=' + sortId : '');
   }
-  async function openUnit(ctx, unitId) {
+  async function openUnit(ctx, unitId, sortId) {
     var prev = wordVm();
     var prevList = prev && prev.allDataList;
     if (prev && String(prev.catalogId) === String(unitId) && prevList && prevList.length) return prev;
-    await goUnit(parentVm(), ctx, unitId);
+    await goUnit(parentVm(), ctx, unitId, sortId);
     return await waitUntil(function () {
       var c = wordVm();
       if (!c || String(c.catalogId) !== String(unitId)) return null;
@@ -226,21 +296,62 @@
     }, 12000);
   }
 
-  async function scanAll(p, ctx) {
-    var units = (ctx.units && ctx.units.length) ? ctx.units : (p.unitList || []).map(function (u) { return { id: u.catalog_id, name: unitLabel(u.catalog_name) }; });
-    log('bookId=' + ctx.bookId + ' productId=' + ctx.productId + ' contentId=' + ctx.contentId + ' units=' + units.length);
-    if (!units.length) return { ok: false, code: 'NO_UNITS' };
-    var scan = [];
-    for (var k = 0; k < units.length; k++) {
+  async function scanAll(p, ctx, crossCategory, fromN, toN) {
+    var cats = (ctx.categories || []).slice();
+    // 没有分类数据（或用户关掉跨分类）时，只扫当前分类，行为和旧版一致。
+    if (!crossCategory || cats.length <= 1) {
+      cats = [{ id: ctx.activeSort || 0, name: '当前分类' }];
+    }
+    log('bookId=' + ctx.bookId + ' productId=' + ctx.productId + ' contentId=' + ctx.contentId +
+      ' categories=' + cats.length + ' cross=' + (!!crossCategory));
+    var scan = [], failedCats = 0, wordsSeen = 0, flatIndex = 0;
+    var foundFrom = -1, foundTo = -1, done = false;
+    for (var c = 0; c < cats.length && !done; c++) {
       if (STOP) return { ok: false, code: 'STOPPED' };
-      var u = units[k];
-      var w = await openUnit(ctx, u.id);
-      if (!w) { scan.push({ unitId: u.id, unitName: u.name, words: [] }); log('unit ' + u.name + ' = 读取失败'); continue; }
-      var key = w.idKey || 'word';
-      var words = (w.allDataList || []).map(function (x) { return x[key]; });
-      scan.push({ unitId: u.id, unitName: u.name, words: words });
-      log('unit ' + u.name + ' = ' + words.length + ' words (' + (words[0] || '-') + ' .. ' + (words[words.length - 1] || '-') + ')');
-      await sleep(120);
+      var cat = cats[c];
+      var selected;
+      try { selected = await selectCategory(p, cat.id); }
+      catch (e) {
+        if (e && e.code === 'CATEGORY_API_MISSING') return { ok: false, code: e.code, detail: e.message };
+        log('分类 ' + cat.name + ' = 读取失败: ' + e);
+        selected = false;
+      }
+      if (!selected) {
+        failedCats++;
+        log('分类 ' + cat.name + ' = 读取失败，跳过');
+        continue;
+      }
+      var units = (c === 0 && !cat.id && ctx.units && ctx.units.length)
+        ? ctx.units.slice()
+        : (p.unitList || []).map(unitOf);
+      log('分类 ' + cat.name + '：' + units.length + ' 个单元');
+      for (var k = 0; k < units.length && !done; k++) {
+        if (STOP) return { ok: false, code: 'STOPPED' };
+        var u = units[k];
+        var w = await openUnit(ctx, u.id, cat.id);
+        if (!w) {
+          scan.push({ unitId: u.id, unitName: u.name, sortId: cat.id, sortName: cat.name, words: [] });
+          log('unit ' + u.name + ' = 读取失败');
+          continue;
+        }
+        var key = w.idKey || 'word';
+        var words = (w.allDataList || []).map(function (x) { return x[key]; });
+        scan.push({ unitId: u.id, unitName: u.name, sortId: cat.id, sortName: cat.name, words: words });
+        wordsSeen += words.length;
+        for (var q = 0; q < words.length; q++) {
+          var n = norm(words[q]);
+          if (foundFrom < 0 && n === fromN) foundFrom = flatIndex;
+          if (foundTo < 0 && n === toN) foundTo = flatIndex;
+          flatIndex++;
+        }
+        log('unit ' + u.name + ' = ' + words.length + ' words (' + (words[0] || '-') + ' .. ' + (words[words.length - 1] || '-') + ')');
+        // 首尾词都出现且顺序正常时不必再扫后面的分类：全量扫 85 个单元太慢。
+        if (foundFrom >= 0 && foundTo >= foundFrom) done = true;
+        await sleep(120);
+      }
+    }
+    if (!wordsSeen && failedCats > 0) {
+      return { ok: false, code: 'CATEGORY_FAILED', detail: '有 ' + failedCats + ' 个分类读取失败，一个词也没读到' };
     }
     return { ok: true, scan: scan };
   }
@@ -264,6 +375,8 @@
     var pron = opts.pron || '\u82f1\u7f8e\u6df7\u97f3';
     var loop = opts.loop || '1\u6b21';
     var dryRun = !!opts.dryRun;
+    // 默认跨分类：Unit 1-10、Unit 11-20……每个分类只有 10 个单元，首尾词常落在两个分类里。
+    var crossCategory = opts.crossCategory !== false;
 
     if (loginBtn()) {
       var lr = await doLogin();
@@ -280,44 +393,59 @@
     var wc = await ensureWeici(p);
     if (STOP) return { ok: false, code: 'STOPPED', log: LOG };
     if (!wc.ok) return { ok: false, code: wc.code, detail: wc, hash: location.hash, log: LOG };
-    log('已进入维词页：' + wc.book + '，' + wc.ctx.units.length + ' 个单元');
+    log('已进入维词页：' + wc.book + '，' + wc.ctx.units.length + ' 个单元，' + (wc.categories || 0) + ' 个分类');
     var ctx = wc.ctx;
 
-    var sc = await scanAll(p, ctx);
-    if (!sc.ok) return { ok: false, code: sc.code, log: LOG };
+    var fromN = norm(from);
+    if (!fromN) return { ok: false, code: 'NO_FIRST_WORD', log: LOG };
+    // 尾词留空表示「只领第一个词」，不能拿空串去匹配。
+    var toN = norm(to);
+    if (!toN) toN = fromN;
+
+    var sc = await scanAll(p, ctx, crossCategory, fromN, toN);
+    if (!sc.ok) return { ok: false, code: sc.code, detail: sc.detail, log: LOG };
     if (STOP) return { ok: false, code: 'STOPPED', log: LOG };
     var scan = sc.scan;
     var total = 0;
     for (var t = 0; t < scan.length; t++) total += scan[t].words.length;
     log('已读取 ' + scan.length + ' 个单元 / ' + total + ' 个单词');
 
-    var fromN = norm(from);
-    if (!fromN) return { ok: false, code: 'NO_FIRST_WORD', log: LOG };
-    // 尾词留空表示「只领第一个词」，不能拿空串去匹配。
-    var toN = norm(to);
-
-    if (!toN) toN = fromN;
     var flat = [], a = -1, b = -1;
     for (var i = 0; i < scan.length; i++) {
       for (var j = 0; j < scan[i].words.length; j++) {
         var idx = flat.length;
         flat.push({ u: scan[i], w: scan[i].words[j] });
+        // 首尾词各自取全书第一次出现，再比较先后；先找 to 才能报出“首尾颠倒”。
         if (a < 0 && norm(scan[i].words[j]) === fromN) a = idx;
-        if (b < 0 && a >= 0 && idx >= a && norm(scan[i].words[j]) === toN) b = idx;
+        if (b < 0 && norm(scan[i].words[j]) === toN) b = idx;
       }
     }
     var summary = scan.map(function (x) { return { name: x.unitName, count: x.words.length, first: x.words[0] || '', last: x.words[x.words.length - 1] || '' }; });
     if (a < 0 || b < 0) {
       return { ok: false, code: 'WORD_NOT_FOUND', missing: a < 0 ? from : to, units: summary, log: LOG };
     }
-    if (a > b) return { ok: false, code: 'ORDER_REVERSED', units: summary, log: LOG };
+    if (b < a) return { ok: false, code: 'ORDER_REVERSED', from: from, to: to, units: summary, log: LOG };
     var picked = flat.slice(a, b + 1);
     var words = picked.map(function (x) { return x.w; });
     var firstU = picked[0].u, lastU = picked[picked.length - 1].u;
     var cross = String(firstU.unitId) !== String(lastU.unitId);
-    log('\u533a\u95f4: ' + firstU.unitName + ' \u7b2c' + (a + 1) + ' \u2192 ' + lastU.unitName + ' \u7b2c' + (b + 1) + '\uff0c\u5171 ' + words.length + ' \u8bcd' + (cross ? '\uff08\u8de8\u5355\u5143\uff09' : ''));
+    // 单元内第几个词：用全局下标会跨单元一直累加，日志看起来像在别的单元。
+    var firstPos = firstU.words.indexOf(picked[0].w) + 1;
+    var lastPos = lastU.words.lastIndexOf(picked[picked.length - 1].w) + 1;
+    log('\u533a\u95f4: ' + firstU.unitName + ' \u7b2c' + firstPos + ' \u4e2a\u8bcd \u2192 ' + lastU.unitName + ' \u7b2c' + lastPos + ' \u4e2a\u8bcd\uff0c\u5171 ' + words.length + ' \u8bcd' + (cross ? '\uff08\u8de8\u5355\u5143\uff09' : ''));
 
-    var wv = await openUnit(ctx, firstU.unitId);
+    // 扫描可能停在最后一个分类；选词前先切回首词所在分类，否则 openUnit 会落到别的单元。
+    if (firstU.sortId) {
+      var back;
+      try { back = await selectCategory(p, firstU.sortId); }
+      catch (e) {
+        if (e && e.code === 'CATEGORY_API_MISSING') return { ok: false, code: e.code, detail: e.message, log: LOG };
+        return { ok: false, code: 'CATEGORY_FAILED', detail: String(e), log: LOG };
+      }
+      if (!back) return { ok: false, code: 'CATEGORY_FAILED', detail: '切回首词所在分类失败', log: LOG };
+      if (STOP) return { ok: false, code: 'STOPPED', log: LOG };
+    }
+    var wv = await openUnit(ctx, firstU.unitId, firstU.sortId);
     if (STOP) return { ok: false, code: 'STOPPED', log: LOG };
     if (!wv) return { ok: false, code: 'UNIT_NOT_LOADED', unit: firstU.unitName, log: LOG };
     wv.selectWord = words.slice();
@@ -328,11 +456,13 @@
     if (!chk || (chk.selectWord || []).length !== words.length) {
       return { ok: false, code: 'SELECT_MISMATCH', want: words.length, got: chk ? (chk.selectWord || []).length : -1, bar: bar, log: LOG };
     }
-    log('selected ' + words.length + ' words, bar=' + bar);
+    // 跨单元时页面只高亮当前单元/当前页的行，但播放页会用完整 selectWord 数组，不是只选到首单元。
+    log('selected ' + words.length + ' words, bar=' + bar + (cross ? '（\u8de8\u5355\u5143\uff1a\u9875\u9762\u53ea\u9ad8\u4eae\u5f53\u524d\u5355\u5143\uff09' : ''));
 
     var startBtn = Array.prototype.slice.call(document.querySelectorAll('div.start'))
       .filter(function (e) { return e.innerText.trim() === '\u5f00\u59cb'; })[0];
     if (!startBtn) return { ok: false, code: 'NO_START_BUTTON', log: LOG };
+    if (STOP) return { ok: false, code: 'STOPPED', log: LOG };
     startBtn.click();
     if (STOP) return { ok: false, code: 'STOPPED', log: LOG };
     var dlg = await waitUntil(function () {

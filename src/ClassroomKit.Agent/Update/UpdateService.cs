@@ -78,6 +78,13 @@ public sealed record UpdateStatus
     public string PluginText { get; init; } = "";
     /// <summary>现在就能更新插件（检测到插件 + 远端有新版本 + 已拿到 cipx 资产）。</summary>
     public bool PluginCanUpdate { get; init; }
+    /// <summary>最近是否收到过插件心跳：能区分「没装 ClassIsland」和「装了但目录没定位到」。</summary>
+    public bool PluginConnected { get; init; }
+    public DateTimeOffset? PluginConnectedAt { get; init; }
+    /// <summary>插件心跳自报的版本（manifest 读不到时的兜底）。</summary>
+    public string PluginReportedVersion { get; init; } = "";
+    /// <summary>插件心跳自报的目录（空 = 还没收到过心跳）。</summary>
+    public string PluginDir { get; init; } = "";
 }
 
 /// <summary>
@@ -117,6 +124,14 @@ public sealed class UpdateService
     private string _pluginError = "";
     private string _pluginText = "";
     private double _pluginProgress;
+    // 插件心跳：ClassIsland 正跑着并成功推送课表，说明插件一定装着；用它的程序集目录直接定位。
+    private DateTimeOffset? _pluginConnectedAt;
+    private string? _pluginReportedDir;
+    private string _pluginReportedVersion = "";
+    // 心跳是“现在还在”的证据，不是永久身份：ClassIsland 关掉后 3 分钟就该回到“未检测到”。
+    private static readonly TimeSpan PluginHeartbeatTtl = TimeSpan.FromMinutes(3);
+    // 探测会做磁盘 IO；心跳触发的重探和开机扫描可能交错，用序号丢弃过期结果。
+    private int _pluginDetectSeq;
 
     public UpdateService(AppLog log, Func<AppConfig> config, string currentVersion, Action requestExit)
     {
@@ -184,6 +199,59 @@ public sealed class UpdateService
     {
         get { lock (_lock) return _status; }
     }
+
+    /// <summary>
+    /// 课表心跳到达时调用：记下插件自报的目录/版本。
+    /// 插件能发心跳就说明它已经加载，不再依赖「目录名里有没有 ClassIsland」这种猜测。
+    /// </summary>
+    public void NotePluginHeartbeat(string? dir, string? version, DateTimeOffset at)
+    {
+        if (string.IsNullOrWhiteSpace(dir)) return;
+
+        var reported = dir.Trim();
+        var reportedVersion = (version ?? "").Trim();
+        bool changed;
+        lock (_lock)
+        {
+            changed = !string.Equals(_pluginReportedDir, reported, StringComparison.OrdinalIgnoreCase);
+            // 用本机时钟，不用插件心跳里的 at：两台机器的时钟可能差几分钟。
+            _pluginConnectedAt = DateTimeOffset.Now;
+            _pluginReportedDir = reported;
+            // 版本读不到就按未知处理，不沿用上一次的值。
+            _pluginReportedVersion = reportedVersion;
+            if (changed) _pluginDetectedAt = DateTimeOffset.MinValue;   // 下次探测走自报目录
+            RefreshPluginTextLocked();
+            TouchLocked();
+        }
+
+        if (!changed) return;
+
+        _log.Info($"ClassIsland 插件心跳自报目录：{reported}" + (reportedVersion.Length > 0 ? $"，版本 {reportedVersion}" : ""));
+
+        // 自报目录刚出现/变化：后台按它重探一次，别让 HTTP 心跳线程卡在磁盘扫描上。
+        _ = Task.Run(() =>
+        {
+            try { DetectPlugin(force: true); }
+            catch (Exception ex) { _log.Warn("按插件自报目录重探失败：" + ex.Message); }
+        });
+    }
+
+    /// <summary>课表被清空/插件断开时调用：不再把旧心跳当成“现在已连接”。</summary>
+    public void ClearPluginHeartbeat()
+    {
+        lock (_lock)
+        {
+            _pluginConnectedAt = null;
+            _pluginReportedDir = null;
+            _pluginReportedVersion = "";
+            RefreshPluginTextLocked();
+            TouchLocked();
+        }
+    }
+
+    /// <summary>心跳还在有效期内（调用方持有 _lock）。</summary>
+    private bool IsPluginConnectedLocked() =>
+        _pluginConnectedAt is { } at && DateTimeOffset.Now - at < PluginHeartbeatTtl;
 
     public static string UpdateRoot => Path.Combine(Paths.DataDir, "update");
 
@@ -618,16 +686,21 @@ public sealed class UpdateService
     /// <summary>探测本机 ClassIsland 插件目录（5 分钟缓存），更新 Detected/Current/Available。</summary>
     private PluginLocation DetectPlugin(bool force = false)
     {
+        int seq;
         lock (_lock)
         {
             if (!force && _pluginLocation is not null && DateTimeOffset.Now - _pluginDetectedAt < PluginDetectTtl)
                 return _pluginLocation;
+            seq = ++_pluginDetectSeq;
         }
 
         PluginLocation location;
+        string? reported;
+        lock (_lock) reported = _pluginReportedDir;
         try
         {
-            location = new PluginInstaller(_log).Detect();
+            // 先按插件心跳自报的目录找：ClassIsland 便携版/自定义安装位置也能确定性定位。
+            location = new PluginInstaller(_log).Detect(reported);
         }
         catch (Exception ex)
         {
@@ -637,10 +710,13 @@ public sealed class UpdateService
 
         lock (_lock)
         {
+            // 慢的全盘扫描可能晚于心跳触发的自报目录探测返回：过期结果不许覆盖更新的状态。
+            if (seq != _pluginDetectSeq) return _pluginLocation ?? location;
             _pluginLocation = location;
             _pluginDetectedAt = DateTimeOffset.Now;
             _pluginDetected = location.CanInstall;
-            _pluginCurrent = location.Version;
+            // manifest 读不到时用插件自报的程序集版本兜底，避免“已装却显示可安装”。
+            _pluginCurrent = location.Version.Length > 0 ? location.Version : _pluginReportedVersion;
             _pluginAvailable = ComputePluginAvailableLocked();
             RefreshPluginTextLocked();
             TouchLocked();
@@ -727,7 +803,9 @@ public sealed class UpdateService
 
         if (!_pluginDetected)
         {
-            _pluginText = "未检测到 ClassIsland";
+            _pluginText = IsPluginConnectedLocked()
+                ? "已连接 ClassIsland，但没定位到插件目录（点「立即更新插件」会按插件自报目录重试）"
+                : "未检测到 ClassIsland";
             return;
         }
 
@@ -975,10 +1053,21 @@ public sealed class UpdateService
 
         if (!PluginAvailableNow)
         {
-            // 远端没有比本机新的插件：不重复下载
+            // 两种“不可更新”要分开说：已是最新，和根本没定位到插件目录。
+            // 后者必须给提示，否则用户点按钮看起来完全没反应。
             lock (_lock)
             {
-                _pluginError = "";
+                if (!_pluginDetected)
+                {
+                    _pluginError = _pluginConnectedAt is not null
+                        ? "已收到 ClassIsland 插件心跳，但没定位到插件目录；请确认 " + PluginInstaller.PluginId + " 位于 ClassIsland 的 data\\Plugins 或 Plugins 下"
+                        : "没有检测到 ClassIsland；请先启动一次 ClassIsland，或确认插件已通过 .cipx 安装";
+                }
+                else
+                {
+                    _pluginError = "";
+                }
+
                 RefreshPluginTextLocked();
                 TouchLocked();
             }
@@ -1235,7 +1324,11 @@ public sealed class UpdateService
         PluginProgress = Math.Clamp(_pluginProgress, 0, 1),
         PluginError = _pluginError,
         PluginText = _pluginText,
-        PluginCanUpdate = _pluginAvailable && _pluginRelease is not null
+        PluginCanUpdate = _pluginAvailable && _pluginRelease is not null,
+        PluginConnected = IsPluginConnectedLocked(),
+        PluginConnectedAt = _pluginConnectedAt,
+        PluginReportedVersion = _pluginReportedVersion,
+        PluginDir = _pluginReportedDir ?? ""
     };
 
     /// <summary>插件字段变了但阶段没变时，把当前状态重新投影一遍（调用方持有 _lock）。</summary>

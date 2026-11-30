@@ -258,6 +258,12 @@ public sealed class WeiciConfig
     /// <summary>默认只试运行，不真正点开始。</summary>
     public bool DryRun { get; set; } = true;
 
+    /// <summary>
+    /// 跨分类扫描（默认开）。维词页把 Unit 1-10、Unit 11-20……分成若干「分类」，
+    /// 每个分类只列 10 个单元；首词和尾词常落在两个分类里，不开就只能扫当前分类。
+    /// </summary>
+    public bool CrossCategory { get; set; } = true;
+
     public void Normalize()
     {
         AppPath = (AppPath ?? "").Trim();
