@@ -17,7 +17,7 @@
                             <TextBlock Text="实验性" Style="{StaticResource PillText}" />
                         </Border>
                     </StackPanel>
-                    <TextBlock Text="复用 weici-autoread 的页面脚本：找到维克多词表，按首词和尾词勾选，再按发音与循环次数开始。账号密码仍由维词自己保存，ClassroomKit 不读取。"
+                    <TextBlock Text="复用 weici-autoread 的页面脚本：不管当前停在首页、词汇大纲还是别的书页，都会先切到「维克多产品 → 词汇 → 维词」，选中《新高中英语词汇》，再按首词和尾词勾选并开始。账号密码仍由维词自己保存，ClassroomKit 不读取。"
                                Style="{StaticResource Caption}" Margin="0,6,0,0" TextWrapping="Wrap" />
 
                     <Grid Margin="0,18,0,0">

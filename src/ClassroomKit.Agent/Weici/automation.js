@@ -100,6 +100,105 @@
     return await waitUntil(parentVm, 25000);
   }
 
+  // 学校统一用的书；找不到同名书时退回书单第一本，避免直接失败。
+  var BOOK_NAME = '\u65b0\u9ad8\u4e2d\u82f1\u8bed\u8bcd\u6c47';
+  function findWeiciChild(tabList) {
+    var hit = null;
+    for (var i = 0; i < (tabList || []).length; i++) {
+      var kids = tabList[i].children || [];
+      for (var j = 0; j < kids.length; j++) {
+        var n = String(kids[j].group_name || '').replace(/\s+/g, '');
+        if (!n) continue;
+        if (n === '\u7ef4\u8bcd') return { index: i, child: kids[j], exact: true };
+        if (!hit && n.indexOf('\u7ef4\u8bcd') === 0) hit = { index: i, child: kids[j], exact: false };
+      }
+    }
+    return hit;
+  }
+  function routeQuery(ctx, unitId) {
+    return { productId: ctx.productId, activeBook: ctx.bookId, activeUnit: unitId, activeContent: ctx.contentId, activeContentType: ctx.ctype };
+  }
+  async function goUnit(p, ctx, unitId) {
+    // 优先走 Vue Router：hash 直改有时不会触发当前组件重新取词。
+    if (p && p.$router && p.$router.push) {
+      try {
+        var res = p.$router.push({ path: '/victor/weici/word', query: routeQuery(ctx, unitId) });
+        if (res && res.then) await res;
+        return 'router';
+      } catch (e) { log('router.push 失败，改用 hash: ' + e); }
+    }
+    location.hash = unitHash(ctx, unitId);
+    return 'hash';
+  }
+  async function ensureWeici(p) {
+    // 不管当前停在首页、词汇大纲还是别的书，都切到「维克多产品 → 词汇 → 维词」。
+    var tl = p.tabList || [];
+    if (!tl.length) return { ok: false, code: 'NO_WEICI_MENU', menu: [] };
+    var hit = findWeiciChild(tl);
+    if (!hit) return { ok: false, code: 'NO_WEICI_MENU', menu: tl.map(function (t) { return t.group_name; }) };
+    var pid = +(String(hit.child.group_id).replace(/\D/g, '') || 0) || 1;
+    p.currentPosition = hit.index;
+    p.activeItemId = hit.child.group_id;
+    p.activeItemName = hit.child.group_name;
+    try {
+      if (p.getQueryType) await p.getQueryType();
+      if (typeof p.getBookList !== 'function') return { ok: false, code: 'BOOK_LIST_FAILED' };
+      await p.getBookList();
+      if (STOP) return { ok: false, code: 'STOPPED' };
+    } catch (e) {
+      log('读取书籍列表失败: ' + e);
+      return { ok: false, code: 'BOOK_LIST_FAILED' };
+    }
+    var books = p.bookList || [];
+    if (!books.length) return { ok: false, code: 'NO_BOOK', pid: pid, menu: hit.child.group_name };
+    var book = null;
+    for (var i = 0; i < books.length; i++) {
+      var bn = String(books[i].product_name || '').replace(/\s+/g, '');
+      if (bn.indexOf(BOOK_NAME) >= 0) { book = books[i]; break; }
+    }
+    if (!book) book = books[0];
+    log('已定位书籍: ' + book.product_name + ' (id=' + book.product_id + ')');
+      if (STOP) return { ok: false, code: 'STOPPED' };
+
+    var q = (p.$route && p.$route.query) || {};
+    var cur = +(String(q.productId == null ? '' : q.productId).replace(/\D/g, '')) || 0;
+    var alreadyHere = cur === pid && String(p.activeBook) === String(book.product_id) && wordVm();
+    var switched = false;
+    if (!alreadyHere) {
+      switched = true;
+      if (typeof p.bookChange !== 'function') return { ok: false, code: 'NO_BOOK_CHANGE', book: book.product_name };
+      try {
+        await p.bookChange({ value: book.product_id, productReplaceId: book.knowledge_flag });
+      } catch (e) {
+        log('切换书籍失败: ' + e);
+        return { ok: false, code: 'BOOK_CHANGE_FAILED', book: book.product_name };
+      }
+      if (p.activeBookImgUrl == null) p.activeBookImgUrl = '';
+      if (p.eBookFlag == null) p.eBookFlag = false;
+      if (p.experienceFlag == null) p.experienceFlag = false;
+      var u0 = (p.unitList || [])[0];
+      if (!u0) return { ok: false, code: 'NO_UNITS', book: book.product_name };
+      var loaded = await waitUntil(function () {
+        var c = wordVm();
+        if (!c || String(c.catalogId) !== String(u0.catalog_id)) return null;
+        return (c.allDataList || []).length ? c : null;
+      }, 15000);
+      log('跳转维词页: productId=' + pid + ' book=' + book.product_id + ' unit=' + u0.catalog_id);
+      if (!loaded) return { ok: false, code: 'UNIT_NOT_LOADED', book: book.product_name, unit: u0.catalog_name };
+    }
+
+    var units = p.unitList || [];
+    if (!units.length) return { ok: false, code: 'NO_UNITS', book: book.product_name };
+    var ctx = readCtx(p);
+    // 刚切过书时 hash 里可能还是旧 productId/bookId，以刚选中的为准。
+    ctx.productId = pid;
+    // 以刚选中的书为准，不读可能还没刷新的 p.activeBook。
+    ctx.bookId = +(book.product_id);
+    if (switched) { ctx.contentId = 0; ctx.ctype = 1; }
+    ctx.units = units.map(function (u) { return { id: u.catalog_id, name: unitLabel(u.catalog_name) }; });
+    return { ok: true, ctx: ctx, book: book.product_name, bookId: ctx.bookId, pid: pid, unit: units[0].catalog_name };
+  }
+
   function readCtx(p) {
     var q = hashQuery();
     return {
@@ -117,7 +216,7 @@
     var prev = wordVm();
     var prevList = prev && prev.allDataList;
     if (prev && String(prev.catalogId) === String(unitId) && prevList && prevList.length) return prev;
-    location.hash = unitHash(ctx, unitId);
+    await goUnit(parentVm(), ctx, unitId);
     return await waitUntil(function () {
       var c = wordVm();
       if (!c || String(c.catalogId) !== String(unitId)) return null;
@@ -128,7 +227,7 @@
   }
 
   async function scanAll(p, ctx) {
-    var units = (p.unitList || []).map(function (u) { return { id: u.catalog_id, name: unitLabel(u.catalog_name) }; });
+    var units = (ctx.units && ctx.units.length) ? ctx.units : (p.unitList || []).map(function (u) { return { id: u.catalog_id, name: unitLabel(u.catalog_name) }; });
     log('bookId=' + ctx.bookId + ' productId=' + ctx.productId + ' contentId=' + ctx.contentId + ' units=' + units.length);
     if (!units.length) return { ok: false, code: 'NO_UNITS' };
     var scan = [];
@@ -178,7 +277,11 @@
     var p = await openVictor();
     if (STOP) return { ok: false, code: 'STOPPED', log: LOG };
     if (!p) return { ok: false, code: loginBtn() ? 'NEED_LOGIN' : 'NO_VICTOR_PAGE', hash: location.hash, log: LOG };
-    var ctx = readCtx(p);
+    var wc = await ensureWeici(p);
+    if (STOP) return { ok: false, code: 'STOPPED', log: LOG };
+    if (!wc.ok) return { ok: false, code: wc.code, detail: wc, hash: location.hash, log: LOG };
+    log('已进入维词页：' + wc.book + '，' + wc.ctx.units.length + ' 个单元');
+    var ctx = wc.ctx;
 
     var sc = await scanAll(p, ctx);
     if (!sc.ok) return { ok: false, code: sc.code, log: LOG };
@@ -192,7 +295,7 @@
     if (!fromN) return { ok: false, code: 'NO_FIRST_WORD', log: LOG };
     // 尾词留空表示「只领第一个词」，不能拿空串去匹配。
     var toN = norm(to);
-    var singleOnly = !toN;
+
     if (!toN) toN = fromN;
     var flat = [], a = -1, b = -1;
     for (var i = 0; i < scan.length; i++) {
@@ -200,7 +303,7 @@
         var idx = flat.length;
         flat.push({ u: scan[i], w: scan[i].words[j] });
         if (a < 0 && norm(scan[i].words[j]) === fromN) a = idx;
-        if (norm(scan[i].words[j]) === toN) b = singleOnly ? a : idx;
+        if (b < 0 && a >= 0 && idx >= a && norm(scan[i].words[j]) === toN) b = idx;
       }
     }
     var summary = scan.map(function (x) { return { name: x.unitName, count: x.words.length, first: x.words[0] || '', last: x.words[x.words.length - 1] || '' }; });

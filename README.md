@@ -12,6 +12,8 @@
 
 1.0.4 把板书拆成独立页：自动保存按科目进文件夹、文件名带第几节；下一节同科目时，打开 ClassInX 会问要不要接着上一节的板书；保存后还会清屏。另加「实验」页，内置维词自动领读。
 
+1.1.3 更新「实验」页的维词自动领读：不再要求老师先手动停在维克多词表页，程序会自己切到「维克多产品 → 词汇 → 维词」，选中《新高中英语词汇》，再从 Unit1 起逐单元读取词表；切单元优先走 Vue Router，减少停在旧词表。原有单飞、取消、试运行与「不读账号密码」不变。
+
 1.1.2 是 1.1.1 的复核补丁版，修掉复核报告里的 17 项问题：后台安装不再只信请求自填的摘要，而是自己查 GitHub Release 核对版本、资产名与 sha256；清屏改用窗口内容指纹，遮挡时不再误判成功；放学自动保存的倒计时不再被每分钟心跳推走；读不到在线设备数不再冒充零台；节次不可信时文件名和提示不写「第几节」；诊断包补上主机名与 IPv6 等写法；托盘也会显示热点健康告警。安装包仍只发 MSI 与 ClassIsland 插件，不再提供绿色版。
 
 1.1.1 是补丁版，修掉 1.1.0 报告里的 64 条中高影响问题：主界面因下拉框误用文本框样式而闪退、界面异常会带走整个程序、升级安装后不自动打开、保存卡住十几分钟、热点复位断网、诊断包脱敏不彻底等。安装包仍只发 MSI 与 ClassIsland 插件，不再提供绿色版。
@@ -30,13 +32,13 @@
 
 预编译包在 [Releases](https://github.com/FoolishWiser/ClassroomKit/releases/latest)：
 
-- `ClassroomKit-1.1.2-x64.msi`（约 75 MB，唯一安装包）
-- `ClassroomKit-1.1.2.cipx`（ClassIsland 2.1 插件，装进 ClassIsland，不是安装包）
+- `ClassroomKit-1.1.3-x64.msi`（约 75 MB，唯一安装包）
+- `ClassroomKit-1.1.3.cipx`（ClassIsland 2.1 插件，装进 ClassIsland，不是安装包）
 
 ```text
-双击 ClassroomKit-1.1.2-x64.msi
+双击 ClassroomKit-1.1.3-x64.msi
 # 或静默安装：
-msiexec /i ClassroomKit-1.1.2-x64.msi /qn
+msiexec /i ClassroomKit-1.1.3-x64.msi /qn
 ```
 
 装完自动落地到 `C:\Program Files\ClassroomKit`、建配置目录、放宽设备上限到 16 台、注册登录自启与 SYSTEM 护航任务，并立刻拉起守护。完整 UI 安装和升级装完会自动打开主界面，方便看教程；静默安装（`/qn`、`/qb`、`/qr`）和修复安装不弹窗，只到托盘；开机自启始终安静。1.1.1 起启动任务用 XML 定义，装在带空格的 `Program Files` 下也能正确拉起。开始菜单会多一项「ClassroomKit 助手」。默认按「最高可用权限」启动：管理员账户直接提权，标准账户仍以普通权限运行。
@@ -63,7 +65,7 @@ msiexec /i ClassroomKit-1.1.2-x64.msi /qn
 
 **板书软件冲突**。每 2 秒看一眼窗口，希沃白板与 ClassInX 的悬浮窗叠在全屏内容上时弹一次置顶提示（都保留 / 保留其一 / 都不保留，40 分钟冷却）。可以在「高级」页按科目记住老师习惯：理解 = 冲突时弹窗交给老师，不理解 = 老师打开习惯软件时静默关掉另一款。
 
-**实验页：维词自动领读（1.0.4）**。内置 weici-autoread：填首词、尾词，选发音与循环次数，先「试运行」看匹配对不对，再「开始」；日志实时滚动。只驱动已经登录的维词窗口，不读取也不保存账号密码。
+**实验页：维词自动领读（1.0.4，1.1.3 自动切页）**。内置 weici-autoread：填首词、尾词，选发音与循环次数，先「试运行」看匹配对不对，再「开始」；日志实时滚动。1.1.3 起不管当前停在首页、词汇大纲还是别的书页，都会自动切到「维词」并选中《新高中英语词汇》，再按首尾词勾选；切单元优先走 Vue Router。只驱动已经登录的维词窗口，不读取也不保存账号密码。
 
 **GitHub 加速与静默升级**。全天维护一小段 GitHub hosts（直连可用时不动），写坏了自己还原；升级下载完交给 SYSTEM 护航任务 `msiexec /qn` 安装，不弹 UAC，代价是最多排队 5 分钟。支持时间窗、无设备连接时才自动装。
 
@@ -92,7 +94,7 @@ msiexec /i ClassroomKit-1.1.2-x64.msi /qn
 代码结构：`Core` 纯逻辑（Linux 可单测）、`Agent` WPF 桌面与 WinRT 热点、`ClassIsland` 插件。测试零依赖：
 
 ```text
-dotnet run --project tests/ClassroomKit.Tests -c Release   # 224 项
+dotnet run --project tests/ClassroomKit.Tests -c Release   # 233 项
 ```
 
 整机验收清单在目标机跟着 [部署手册](docs/部署手册.md) 第 4 节逐条跑。
