@@ -258,15 +258,63 @@ public sealed class AgentRuntime : IDisposable
 
             try
             {
-                // 有唤醒信号（用户在面板点了开/关）就立刻再跑一次，否则按巡检间隔等
-                var seconds = Math.Clamp(Config.Current.Hotspot.GuardIntervalSec, 3, 300);
+                // 有唤醒信号（用户在面板点了开/关）就立刻再跑一次，否则按巡检间隔等。
+                // 1.2.0：稳定空闲时逐次放宽到 GuardIntervalMaxSec，异常/有客户端时立刻回到基础间隔。
+                var seconds = NextGuardIntervalSeconds();
                 await _wake.WaitAsync(TimeSpan.FromSeconds(seconds), _cts.Token);
             }
             catch (OperationCanceledException)
             {
                 break;
             }
+            catch (Exception ex)
+            {
+                // 间隔计算/等待抛出非取消异常时不能把整条巡检循环打死：记一笔，按 1 秒后再试。
+                Log.Error($"巡检间隔异常，1 秒后重试：{ex.Message}");
+                try { await Task.Delay(TimeSpan.FromSeconds(1), _cts.Token); }
+                catch (OperationCanceledException) { break; }
+            }
         }
+    }
+
+    /// <summary>稳定空闲累计的「放宽档位」；任何异常都会清零。</summary>
+    private int _guardIdleSteps;
+
+    /// <summary>
+    /// 本拍之后等多久再巡检。只有「状态 On + 客户端列表读到了 + 没有健康告警 + 零客户端」才算稳定，
+    /// 每拍把间隔翻倍，最多到 GuardIntervalMaxSec（默认 15 → 30 → 60 秒）。
+    /// </summary>
+    private int NextGuardIntervalSeconds()
+    {
+        var cfg = Config.Current.Hotspot;
+        var baseSec = Math.Clamp(cfg.GuardIntervalSec, 3, 300);
+        // 上限 300 秒：再长的话，教室里新连上的设备要等十几分钟才会被巡检发现。
+        var maxSec = Math.Clamp(cfg.GuardIntervalMaxSec, baseSec, 300);
+        if (maxSec <= baseSec) { _guardIdleSteps = 0; return baseSec; }
+
+        var snap = Guard.LastSnapshot;
+        var steady = !IsPaused
+                     && Guard.State == GuardState.On
+                     && Guard.ClientsKnown
+                     && Guard.Clients.Count == 0
+                     // 「零客户端 + AP 收包不涨」的假启动提示在空教室/夜间必然出现，
+                     // 它不该阻止退避，否则放宽永远回落到基础间隔。
+                     && (string.IsNullOrEmpty(Guard.HealthWarning) || Guard.IdleNoRxSuspect)
+                     && snap is not null
+                     && snap.ClientCount == 0
+                     && snap.NoConnectionsTimeoutEnabled is not true;
+        if (!steady)
+        {
+            _guardIdleSteps = 0;
+            return baseSec;
+        }
+
+        // 一直翻倍到 maxSec 为止（base 3 + 上限 300 最多 7 次），不再写死 6 次。
+        if (_guardIdleSteps < 32) _guardIdleSteps++;
+        var seconds = baseSec;
+        for (var i = 0; i < _guardIdleSteps && seconds < maxSec; i++)
+            seconds = Math.Min(seconds * 2, maxSec);
+        return seconds;
     }
 
     private void Wake() { try { _wake.Release(); } catch (SemaphoreFullException) { } }
@@ -475,6 +523,7 @@ public sealed class AgentRuntime : IDisposable
             return true;
         });
         Log.Warn($"守护暂停 {duration.TotalMinutes:F0} 分钟（期间不会自动开热点）");
+        Wake();
     }
 
     public void ClearPause()

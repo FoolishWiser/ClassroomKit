@@ -40,6 +40,11 @@ public sealed class HotspotConfig
     public int RegistryPeers { get; set; } = 16;
     public bool AllowWifiUplink { get; set; }
     public int GuardIntervalSec { get; set; } = 15;
+    /// <summary>
+    /// 热点稳定、零客户端、没有告警时，巡检间隔最多放宽到这个值（秒）；一旦出现异常立刻回到
+    /// <see cref="GuardIntervalSec"/>。默认 60，上限 300（超过会被夹到 300）
+    /// </summary>
+    public int GuardIntervalMaxSec { get; set; } = 60;
     public bool AutoStartOnLaunch { get; set; } = true;
     /// <summary>
     /// 发现网络异常时自动修复（0.8.3 起，默认开）：连续启动失败、有设备连着但上行没有外网、

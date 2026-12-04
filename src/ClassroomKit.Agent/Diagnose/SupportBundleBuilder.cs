@@ -138,6 +138,7 @@ public static class SupportBundleBuilder
             config.Hotspot.RegistryPeers,
             config.Hotspot.AllowWifiUplink,
             config.Hotspot.GuardIntervalSec,
+            config.Hotspot.GuardIntervalMaxSec,
             config.Hotspot.SelfHealEnabled,
             config.Hotspot.RestartAdapterOnIdleNoRx,
         },

@@ -22,6 +22,9 @@ internal static class ScreenVision
     /// <summary>「保存至本地」图标的黄橙色：约 #FFD986。</summary>
     internal static bool IsYellow(Color c) => c.R >= 225 && c.G >= 165 && c.B <= 195 && c.G - c.B >= 45;
 
+    /// <summary>四邻域偏移：提成静态数组，免得内层循环每处理一个像素就 new 一次数组。</summary>
+    private static readonly (int Dx, int Dy)[] Neighbors = { (1, 0), (-1, 0), (0, 1), (0, -1) };
+
     internal static List<Blob> FindBlobs(Bitmap bmp, Func<Color, bool> match, int minArea = 20)
     {
         var w = bmp.Width;
@@ -54,7 +57,7 @@ internal static class ScreenVision
                     if (cy < minY) minY = cy;
                     if (cy > maxY) maxY = cy;
 
-                    foreach (var (dx, dy) in new[] { (1, 0), (-1, 0), (0, 1), (0, -1) })
+                    foreach (var (dx, dy) in Neighbors)
                     {
                         var nx = cx + dx;
                         var ny = cy + dy;

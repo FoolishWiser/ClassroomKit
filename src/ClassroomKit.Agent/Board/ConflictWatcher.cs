@@ -49,9 +49,27 @@ public sealed class ConflictWatcher : IDisposable
     /// <summary>本拍实际执行的习惯动作描述，例如「静默关闭希沃白板」。</summary>
     public string LastHabitAction { get; private set; } = "";
 
+    private const int ActiveIntervalMs = 2000;
+
+    // 软件没开时最多 10 秒一拍：再慢就可能整段漏掉「刚打开就进入全屏」的冲突，
+    // 与 README / 部署手册承诺的「2 秒级提示」也对不上。
+    private const int IdleIntervalMs = 10000;
+
+    private int _intervalMs = ActiveIntervalMs;
+
     public void Start(int intervalMs = 2000)
     {
-        _timer ??= new System.Threading.Timer(_ => Tick(), null, 1500, Math.Max(500, intervalMs));
+        var interval = Math.Max(500, intervalMs);
+        _intervalMs = interval;
+        _timer ??= new System.Threading.Timer(_ => Tick(), null, 1500, interval);
+    }
+
+    /// <summary>按当前情境调整下一拍的时间：软件在跑 2 秒一拍，没开就退到 10 秒。</summary>
+    private void Replan(int intervalMs)
+    {
+        if (intervalMs == _intervalMs) return;
+        _intervalMs = intervalMs;
+        try { _timer?.Change(intervalMs, intervalMs); } catch (ObjectDisposedException) { }
     }
 
     private void Tick()
@@ -61,8 +79,29 @@ public sealed class ConflictWatcher : IDisposable
         {
             var cfg = _config();
             _guard.Enabled = cfg.Enabled;
+
+            // 冷却/顺延每次都同步：手动「检查板书软件冲突」走的是 CheckNow，不能拿过期值判断。
             _guard.Cooldown = TimeSpan.FromMinutes(Math.Clamp(cfg.CooldownMinutes, 1, 24 * 60));
             _guard.SnoozeUntil = ConflictSnooze.Parse(cfg.SnoozeDate);
+
+            // 1.2.0：先花几毫秒看进程在不在，再决定要不要枚举窗口。
+            // 两个板书软件都没运行时不可能有冲突，这一拍直接跳过 WindowScanner.Scan()；
+            // 但仍要把「当前无冲突」写回 _last，否则 /api/board 会一直显示最后一次冲突。
+            if (!cfg.Enabled)
+            {
+                MarkNoConflict();
+                Replan(IdleIntervalMs);
+                return;
+            }
+
+            if (!ProcessProbe.ClassInOrSeewoRunning)
+            {
+                MarkNoConflict();
+                Replan(IdleIntervalMs);
+                return;
+            }
+
+            Replan(ActiveIntervalMs);
 
             var previous = _last;
             var firstSample = !_sampled;
@@ -108,6 +147,15 @@ public sealed class ConflictWatcher : IDisposable
         {
             Interlocked.Exchange(ref _busy, 0);
         }
+    }
+
+    /// <summary>确认「当前无冲突」（软件没开或策略关闭），供 /api/board 与插件读取。</summary>
+    private void MarkNoConflict()
+    {
+        _last = new BoardSituation();
+        _sampled = true;
+        LastHabitAction = "";
+        _lastHabitNote = "";
     }
 
     /// <summary>习惯判定只在原因变化时记一条日志，避免每 2 秒刷屏。</summary>
