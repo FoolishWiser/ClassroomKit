@@ -98,7 +98,7 @@
                     <Border Style="{StaticResource SettingsRow}" Padding="20,16" MinHeight="0" BorderThickness="0">
                         <StackPanel>
                             <TextBlock Text="热点设置" Style="{StaticResource H2}" />
-                            <TextBlock Text="改完点保存，下一轮巡检（约 15 秒内）生效，不需要重启。" Style="{StaticResource Caption}" Margin="0,4,0,0" />
+                            <TextBlock Text="改完点保存，下一次巡检生效（退避状态下最长约 1 分钟），不需要重启。" Style="{StaticResource Caption}" Margin="0,4,0,0" />
                         </StackPanel>
                     </Border>
                     <Border Style="{StaticResource SettingsRow}" BorderThickness="0" Padding="20,4,20,20">

@@ -163,6 +163,22 @@ internal static class Program
             Eq(32, cfg.Token.Length, "空令牌应重新生成");
         });
 
+        await Run("巡检上限被钳在基础间隔与 300 秒之间", () =>
+        {
+            var path = TempFile("config.json");
+            File.WriteAllText(path, """
+            { "hotspot": { "guardIntervalSec": 15, "guardIntervalMaxSec": 5000 } }
+            """);
+            var hi = ConfigStore.Load(path)!;
+            Eq(300, hi.Hotspot.GuardIntervalMaxSec, "上限 300 秒");
+
+            File.WriteAllText(path, """
+            { "hotspot": { "guardIntervalSec": 15, "guardIntervalMaxSec": 5 } }
+            """);
+            var lo = ConfigStore.Load(path)!;
+            Eq(60, lo.Hotspot.GuardIntervalMaxSec, "低于基础间隔时抬到 60");
+        });
+
         await Run("板书保存默认会自动拉起 ClassInX", () =>
         {
             var cfg = ConfigStore.CreateDefault();

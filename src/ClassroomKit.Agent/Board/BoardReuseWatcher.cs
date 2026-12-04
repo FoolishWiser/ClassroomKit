@@ -46,6 +46,8 @@ public sealed class BoardReuseWatcher : IDisposable
             if (_window is not null) return;
             if (!_config().ReusePrompt) return;
             if (ClassInBoardSaver.IsSaving) return;
+            // 1.2.0：ClassInX 没在跑时不可能有板书窗，先跳过这一拍的窗口枚举。
+            if (!ProcessProbe.ClassInRunning) return;
 
             var board = ClassInBoardSaver.LocateBoardWindow();
             if (board is null)

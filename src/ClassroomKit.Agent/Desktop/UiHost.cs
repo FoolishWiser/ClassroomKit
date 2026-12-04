@@ -15,6 +15,7 @@ internal static class UiHost
     private static MainWindow? _window;
     private static EventWaitHandle? _showEvent;
     private static Board.BoardReuseWatcher? _reuseWatcher;
+    private static bool _fontReady;
     private static Exception? _windowError;
     private static int _shuttingDown;
 
@@ -44,11 +45,14 @@ internal static class UiHost
         _runtime = runtime;
         ApplyTheme(runtime.Config.Current.Ui.Theme);
 
-        // 0.8.1：内嵌鸿蒙字体；探测失败回退微软雅黑，并把结果写进日志方便排查
-        app.Resources["AppFont"] = FontCatalog.Resolve(out var embeddedFont);
-        runtime.Log.Info(embeddedFont
-            ? "界面字体：HarmonyOS Sans SC（内嵌，" + FontCatalog.Diagnostic + "）"
-            : "界面字体：Microsoft YaHei UI（内嵌字体不可用，已回退：" + FontCatalog.Diagnostic + "）");
+        // 0.8.1：内嵌鸿蒙字体；探测失败回退微软雅黑，并把结果写进日志方便排查。
+        // 1.2.0：只驻留托盘时先不加载 —— 两套字体约 16MB，首次还要解包到本地目录，
+        // 等真正要显示主界面时再由 EnsureFont 处理（Styles.xaml 里有微软雅黑兜底，
+        // MainWindow 用的是 DynamicResource，晚一点设置也能生效）。
+        // 谓词必须与下面 Show() 的判断完全一致，否则会出现「不显示窗口却先加载 16MB 字体」。
+        var willShow = forceShow || (!trayOnly && !runtime.Config.Current.Ui.StartMinimized);
+        if (willShow) EnsureFont(runtime);
+        else runtime.Log.Info("界面字体推迟到第一次打开主界面时加载（只驻留托盘）");
 
         // 转换器挂在 Application 级：页面在挂进窗口之前就要解析 StaticResource。
         app.Resources["PageVisibility"] = new PageVisibilityConverter();
@@ -71,8 +75,31 @@ internal static class UiHost
 
         // 开机自启只到托盘（--tray），或者配置了「启动时只驻留托盘」时都不弹主界面；
         // 但升级/安装完成带 --show 时必须打开，否则用户要自己点托盘。
-        if (forceShow || (!trayOnly && !runtime.Config.Current.Ui.StartMinimized))
+        if (willShow)
             app.Dispatcher.BeginInvoke(new Action(Show));
+    }
+
+    /// <summary>按需加载界面字体（托盘常驻模式推迟到第一次打开主界面）。</summary>
+    private static void EnsureFont(AgentRuntime runtime)
+    {
+        if (_fontReady) return;
+        var app = _app;
+        if (app is null) return;
+
+        try
+        {
+            var font = FontCatalog.Resolve(out var embeddedFont);
+            app.Resources["AppFont"] = font;
+            _fontReady = true;
+            runtime.Log.Info(embeddedFont
+                ? "界面字体：HarmonyOS Sans SC（内嵌，" + FontCatalog.Diagnostic + "）"
+                : "界面字体：Microsoft YaHei UI（内嵌字体不可用，已回退：" + FontCatalog.Diagnostic + "）");
+        }
+        catch (Exception ex)
+        {
+            // 失败就继续用 Styles.xaml 里的微软雅黑兜底，下次打开主界面再试。
+            runtime.Log.Warn("界面字体加载失败，先用系统字体：" + ex.Message);
+        }
     }
 
     /// <summary>浅色/深色跟着系统走时，系统切换外观要立刻生效。</summary>
@@ -125,6 +152,7 @@ internal static class UiHost
     public static void Show()
     {
         if (_app is null || _runtime is null) return;
+        EnsureFont(_runtime);
         if (_window is null)
         {
             if (_windowError is not null)

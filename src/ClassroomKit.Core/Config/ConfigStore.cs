@@ -219,6 +219,10 @@ public sealed class ConfigStore
             if (string.IsNullOrWhiteSpace(cfg.Token)) { cfg.Token = NewToken(); tokenGenerated = true; }
             if (cfg.Port is < 1024 or > 65535) cfg.Port = 36037;
             if (cfg.Hotspot.GuardIntervalSec < 3) cfg.Hotspot.GuardIntervalSec = 3;
+            if (cfg.Hotspot.GuardIntervalSec > 300) cfg.Hotspot.GuardIntervalSec = 300;
+            if (cfg.Hotspot.GuardIntervalMaxSec < cfg.Hotspot.GuardIntervalSec)
+                cfg.Hotspot.GuardIntervalMaxSec = Math.Max(cfg.Hotspot.GuardIntervalSec, 60);
+            if (cfg.Hotspot.GuardIntervalMaxSec > 300) cfg.Hotspot.GuardIntervalMaxSec = 300;
             if (cfg.Hotspot.TargetClients < 1) cfg.Hotspot.TargetClients = 10;
             return cfg;
         }

@@ -93,6 +93,12 @@ public sealed class HotspotGuard
     /// <summary>「热点报已开、但零客户端且长期收不到包」的健康提示，面板/自检用。</summary>
     public string? HealthWarning { get; private set; }
 
+    /// <summary>
+    /// 当前这条 HealthWarning 是否只是「零客户端 + AP 收包不涨」的假启动提示。
+    /// 这类告警在空教室/夜间必然出现，不该阻止巡检退避（否则退避永远回落到基础间隔）。
+    /// </summary>
+    public bool IdleNoRxSuspect { get; private set; }
+
     public GuardState State { get; private set; } = GuardState.Unknown;
     public string? LastError { get; private set; }
     public string? CapabilityWarning { get; private set; }
@@ -285,6 +291,7 @@ public sealed class HotspotGuard
         _rxBaselineAt = default;
         _rxIdleWarned = false;
         HealthWarning = null;
+        IdleNoRxSuspect = false;
 
         if (snap.OperationalState == OperationalState.Starting)
         {
@@ -407,6 +414,7 @@ public sealed class HotspotGuard
         var minutes = (now - (_onSince ?? now)).TotalMinutes;
         HealthWarning = $"热点已开 {minutes:F0} 分钟、零客户端，AP 累计收包一直是 {rx} 字节：可能是「假启动」" +
                         "（手机能看到热点却连不上）。判断只看客户端数与 AP 收发计数，不要用本机 netsh 扫描。";
+        IdleNoRxSuspect = true;
 
         if (!_rxIdleWarned)
         {

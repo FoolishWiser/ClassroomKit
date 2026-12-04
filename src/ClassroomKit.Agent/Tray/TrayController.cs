@@ -102,6 +102,11 @@ public sealed class TrayController : IDisposable
         Update();
     }
 
+    /// <summary>上一次写进菜单标题的文字：没变化就不重复赋值，省掉每 2 秒一次的重绘。</summary>
+    private string _lastStatusText = "";
+    private string _lastPauseText = "";
+    private bool _updateWarned;
+
     public Action OnExit { get; }
 
     /// <summary>托盘菜单只显示用户启用的保存动作，「保存并关闭」永远在。</summary>
@@ -127,13 +132,16 @@ public sealed class TrayController : IDisposable
             var cfg = _runtime.Config.Current.Hotspot;
             var guard = _runtime.Guard;
             var snap = guard.LastSnapshot ?? TetheringSnapshot.Empty;
-            var clients = snap.ClientCount;
+            // 客户端列表读失败时 ClientsKnown 为 false：此时显示「未知」，不能冒充 0 台。
+            var clientsKnown = guard.ClientsKnown;
+            var clients = clientsKnown ? snap.ClientCount : -1;
+            var clientsText = clientsKnown ? clients.ToString() : "未知";
 
             var (color, stateText) = ResolveColor(guard, snap, cfg);
 
-            var tooltip = $"{cfg.Ssid}｜在线 {clients}/{cfg.TargetClients} 台｜{stateText}";
-            if (snap.UplinkName is { Length: > 0 }) tooltip += $"｜上行：{snap.UplinkName}";
+            var tooltip = $"{cfg.Ssid}｜在线 {clientsText}/{cfg.TargetClients} 台｜{stateText}";
             if (guard.HealthWarning is { Length: > 0 }) tooltip += $"｜注意：{guard.HealthWarning}";
+            if (snap.UplinkName is { Length: > 0 }) tooltip += $"｜上行：{snap.UplinkName}";
 
             var badge = clients > 0 ? clients.ToString() : null;
             if (tooltip != _lastTooltip || _current is null)
@@ -142,20 +150,37 @@ public sealed class TrayController : IDisposable
                 _icon.Icon = next;
                 _current?.Dispose();
                 _current = next;
-                _icon.Text = tooltip.Length > 63 ? tooltip[..63] : tooltip;
+                // .NET 8 的 NotifyIcon.Text 上限是 127 个字符（原来按 63 截，健康告警最先被切掉）。
+                _icon.Text = tooltip.Length > 127 ? tooltip[..127] : tooltip;
                 _lastTooltip = tooltip;
             }
 
-            _statusItem.Text = $"{stateText}｜{clients}/{cfg.TargetClients} 台｜{(cfg.Enabled ? "策略：开" : "策略：关")}";
-            _resumeItem.Enabled = _runtime.IsPaused;
-            _pauseMenu.Enabled = !_runtime.IsPaused;
-            _pauseMenu.Text = _runtime.IsPaused
+            var statusText = $"{stateText}｜{clientsText}/{cfg.TargetClients} 台｜{(cfg.Enabled ? "策略：开" : "策略：关")}";
+            if (!string.Equals(statusText, _lastStatusText, StringComparison.Ordinal))
+            {
+                _statusItem.Text = statusText;
+                _lastStatusText = statusText;
+            }
+
+            var paused = _runtime.IsPaused;
+            if (_resumeItem.Enabled != paused) _resumeItem.Enabled = paused;
+            if (_pauseMenu.Enabled == paused) _pauseMenu.Enabled = !paused;
+
+            var pauseText = paused
                 ? $"暂停中（还剩 {_runtime.PauseRemaining?.TotalMinutes:F0} 分钟）"
                 : "暂停守护";
+            if (!string.Equals(pauseText, _lastPauseText, StringComparison.Ordinal))
+            {
+                _pauseMenu.Text = pauseText;
+                _lastPauseText = pauseText;
+            }
         }
-        catch
+        catch (Exception ex)
         {
-            // 托盘刷新失败不影响守护
+            // 托盘刷新失败不影响守护，但现场至少要留一条线索（只记第一次，避免每 2 秒刷屏）。
+            if (_updateWarned) return;
+            _updateWarned = true;
+            try { _runtime.Log.Warn($"托盘状态刷新失败：{ex.Message}"); } catch { }
         }
     }
 
