@@ -123,9 +123,14 @@ public sealed class ClassroomKitClient : IDisposable
         var body = await res.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
         if (!res.IsSuccessStatusCode)
         {
-            var detail = body.Length > 240 ? body[..240] + "…" : body;
-            throw new ClassroomKitClientException((int)res.StatusCode,
-                $"HTTP {(int)res.StatusCode}：{(string.IsNullOrWhiteSpace(detail) ? res.ReasonPhrase : detail)}");
+            // 守护已经给了中文 message（如 429 冷却提示），优先显示它；只有拿不到才退回原始 body。
+            var message = TryReadMessage(body);
+            if (message is null)
+            {
+                var detail = body.Length > 240 ? body[..240] + "…" : body;
+                message = string.IsNullOrWhiteSpace(detail) ? res.ReasonPhrase ?? "" : detail;
+            }
+            throw new ClassroomKitClientException((int)res.StatusCode, message);
         }
 
         try
@@ -138,6 +143,26 @@ public sealed class ClassroomKitClient : IDisposable
         {
             throw new ClassroomKitClientException((int)res.StatusCode, "响应不是合法 JSON：" + ex.Message);
         }
+    }
+
+    /// <summary>从错误响应的 JSON 里取 message；不是 JSON 或没有 message 时返回 null。</summary>
+    private static string? TryReadMessage(string body)
+    {
+        if (body.Length == 0 || body[0] != '{') return null;
+        try
+        {
+            using var doc = JsonDocument.Parse(body);
+            if (doc.RootElement.TryGetProperty("message", out var m) && m.ValueKind == JsonValueKind.String)
+            {
+                var text = m.GetString();
+                return string.IsNullOrWhiteSpace(text) ? null : text;
+            }
+        }
+        catch (JsonException)
+        {
+            // 非 JSON 的错误页交给调用方按原文显示
+        }
+        return null;
     }
 
     private static string Normalize(string? baseUrl)

@@ -184,28 +184,12 @@ internal static class UpdateTests
             Eq(0, UpdateLookupUrls.Candidates("o/r", "").Count, "版本为空时不发请求");
         });
 
-        await Run("查 Release 缓存：命中不重发，成功 10 分钟、失败 2 分钟", () =>
+        await Run("查 Release 候选地址：拒绝非 owner/repo 与路径拼接", () =>
         {
-            var now = new DateTimeOffset(2026, 12, 5, 12, 0, 0, TimeSpan.Zero);
-            var cache = new ReleaseLookupCache(() => now);
-            var release = new GitHubRelease { Tag = "v1.2.0" };
-
-            False(cache.TryGet("o/r", "1.2.0", out _, out _), "没存过不应命中");
-            cache.Store("o/r", "1.2.0", release, "");
-            True(cache.TryGet("o/r", "1.2.0", out var hit, out _), "存过应命中");
-            Eq("v1.2.0", hit!.Tag, "应返回缓存的 release");
-
-            now = now.AddMinutes(9);
-            True(cache.TryGet("o/r", "1.2.0", out _, out _), "10 分钟内仍命中");
-            now = now.AddMinutes(2);
-            False(cache.TryGet("o/r", "1.2.0", out _, out _), "超过 10 分钟应失效");
-
-            cache.Store("o/r", "1.2.1", null, "GitHub 接口限流");
-            True(cache.TryGet("o/r", "1.2.1", out var miss, out var err), "失败也缓存");
-            Eq<GitHubRelease?>(null, miss, "失败缓存没有 release");
-            Contains(err, "限流", "应保留失败原因");
-            now = now.AddMinutes(3);
-            False(cache.TryGet("o/r", "1.2.1", out _, out _), "失败只缓存 2 分钟");
+            Eq(0, UpdateLookupUrls.Candidates("o/r/extra", "1.2.0").Count, "三段不发请求");
+            Eq(0, UpdateLookupUrls.Candidates("o/..", "1.2.0").Count, ".. 不发请求");
+            Eq(0, UpdateLookupUrls.Candidates("o/r?x=1", "1.2.0").Count, "查询串不发请求");
+            Eq(0, UpdateLookupUrls.Candidates("../r", "1.2.0").Count, "../ 不发请求");
         });
     }
 }

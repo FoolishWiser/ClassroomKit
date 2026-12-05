@@ -13,6 +13,7 @@ namespace ClassroomKit.Agent.Update;
 /// 故意不走 config.Update.Mirrors：镜像只用来加速“下载安装包”，不能用来查 Release。
 /// 安装校验的唯一信任锚点是 GitHub 自己给的 digest；换成镜像返回的 JSON，
 /// 镜像就能自己定义“官方摘要”，整条校验链等于失效。校园网里查不通就让人手动装。
+/// 每次请求最多 6 秒，两个 tag 合计不超过 14 秒：护航任务每 5 分钟醒一次，不能一直挂着。
 /// </remarks>
 internal static class ReleaseLookup
 {
@@ -24,8 +25,6 @@ internal static class ReleaseLookup
 
     private static readonly HttpClient Http = new() { Timeout = Timeout.InfiniteTimeSpan };
 
-    private static readonly ReleaseLookupCache Cache = new();
-
     public static (GitHubRelease? Release, string Error) Find(string repo, string version)
     {
         if (string.IsNullOrWhiteSpace(repo))
@@ -34,12 +33,8 @@ internal static class ReleaseLookup
         var normalized = UpdateVersion.Normalize(version);
         if (normalized.Length == 0) return (null, "版本号无效");
 
-        if (Cache.TryGet(repo, normalized, out var cached, out var cachedError))
-            return (cached, cachedError);
-
-        var (release, error) = Fetch(repo, normalized);
-        Cache.Store(repo, normalized, release, error);
-        return (release, error);
+        // 不缓存：service-tick 是每 5 分钟新起的短命进程，进程内缓存一次也用不上。
+        return Fetch(repo, normalized);
     }
 
     private static (GitHubRelease? Release, string Error) Fetch(string repo, string normalized)
@@ -52,13 +47,15 @@ internal static class ReleaseLookup
 
         foreach (var (url, tag) in urls)
         {
-            if (clock.Elapsed > TotalBudget)
+            var left = TotalBudget - clock.Elapsed;
+            if (left <= TimeSpan.Zero)
             {
                 errors.Add("查询超时");
                 break;
             }
 
-            using var cts = new CancellationTokenSource(RequestTimeout);
+            var timeout = left < RequestTimeout ? left : RequestTimeout;
+            using var cts = new CancellationTokenSource(timeout);
             try
             {
                 using var request = new HttpRequestMessage(HttpMethod.Get, url);
@@ -94,11 +91,20 @@ internal static class ReleaseLookup
             }
             catch (OperationCanceledException)
             {
-                errors.Add($"查询超时（{RequestTimeout.TotalSeconds:F0} 秒）");
+                // 超时后不再试第二个 tag：同一台机器上两个请求通常一起超时，再等只会拖长护航任务。
+                errors.Add("连接 GitHub 超时");
+                break;
             }
-            catch (Exception ex)
+            catch (HttpRequestException)
             {
-                errors.Add(ex.Message);
+                errors.Add("连不上 api.github.com");
+                break;
+            }
+            catch (Exception)
+            {
+                // 原始英文异常只适合进日志；这里没有 logger，也不该把 .NET 报错弹给老师。
+                errors.Add("查询 GitHub 失败");
+                break;
             }
         }
 

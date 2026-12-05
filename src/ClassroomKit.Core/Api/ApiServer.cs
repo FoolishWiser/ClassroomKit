@@ -39,7 +39,7 @@ public sealed class ApiServer
     public string? Token => _config.Current.Token;
 
     /// <summary>fix-peers：force=true 表示调用方已确认可以断开当前在线设备。</summary>
-    public Func<bool, CancellationToken, Task<(bool Ok, string Message)>>? FixPeersAsync { get; set; }
+    public Func<bool, CancellationToken, Task<(bool Ok, string Message, bool Throttled)>>? FixPeersAsync { get; set; }
     public Func<CancellationToken, Task<(bool Ok, string Message)>>? LaunchBcuAsync { get; set; }
     public Action? RequestExit { get; set; }
     public Func<object>? GetUplinks { get; set; }
@@ -415,9 +415,12 @@ public sealed class ApiServer
                 if (FixPeersAsync is null) return HttpResponse.Text("not supported", 409);
                 var force = ReadFields(request).TryGetValue("force", out var fv) &&
                             (fv is "1" or "true" or "on" or "yes");
-                var (ok, message) = await FixPeersAsync(force, ct);
+                var (ok, message, throttled) = await FixPeersAsync(force, ct);
                 _log.Info($"修复设备上限：{message}");
-                return HttpResponse.Json(JsonSerializer.Serialize(new { ok, action, message }, Json), ok ? 200 : 500);
+                var response = HttpResponse.Json(JsonSerializer.Serialize(new { ok, action, message }, Json),
+                    throttled ? 429 : ok ? 200 : 500);
+                if (throttled) response.Headers["Retry-After"] = "30";
+                return response;
             }
 
             case "bcu":
