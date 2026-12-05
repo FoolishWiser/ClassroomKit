@@ -410,16 +410,24 @@
     for (var t = 0; t < scan.length; t++) total += scan[t].words.length;
     log('已读取 ' + scan.length + ' 个单元 / ' + total + ' 个单词');
 
-    var flat = [], a = -1, b = -1;
+    var flat = [], a = -1, b = -1, bAny = -1;
     for (var i = 0; i < scan.length; i++) {
       for (var j = 0; j < scan[i].words.length; j++) {
         var idx = flat.length;
         flat.push({ u: scan[i], w: scan[i].words[j] });
-        // 首尾词各自取全书第一次出现，再比较先后；先找 to 才能报出“首尾颠倒”。
         if (a < 0 && norm(scan[i].words[j]) === fromN) a = idx;
-        if (b < 0 && norm(scan[i].words[j]) === toN) b = idx;
       }
     }
+    if (a >= 0) {
+      // 尾词取「首词之后」的第一次出现。同一个词（the/a 这类）在教材前面也出现过时，
+      // 直接取全书第一次出现会误判成“首尾颠倒”；全书第一次出现只用来报这个错。
+      for (var i = 0; i < flat.length; i++) {
+        if (norm(flat[i].w) !== toN) continue;
+        if (bAny < 0) bAny = i;
+        if (b < 0 && i >= a) { b = i; break; }
+      }
+    }
+    if (b < 0) b = bAny;
     var summary = scan.map(function (x) { return { name: x.unitName, count: x.words.length, first: x.words[0] || '', last: x.words[x.words.length - 1] || '' }; });
     if (a < 0 || b < 0) {
       return { ok: false, code: 'WORD_NOT_FOUND', missing: a < 0 ? from : to, units: summary, log: LOG };
