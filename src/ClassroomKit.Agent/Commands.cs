@@ -700,21 +700,50 @@ ClassroomKit.Agent {Version}
         return ok ? 0 : 1;
     }
 
+    private const int PeersRequestCooldownMs = 30 * 1000;
+    private static long _lastPeersRequestTicks;
+
     /// <summary>
-    /// HTTP API 用的入口：已提权就直接执行；没提权就请求一次 UAC 后立即返回，绝不等待。
-    /// 返回 true 只表示「已请求授权」，不代表上限已经改好。
+    /// HTTP 与桌面面板共用的入口：已提权就直接执行；没提权就请求一次 UAC 后立即返回，绝不等待。
+    /// ok 只表示「已请求授权」或「已经改好」，不代表 UAC 一定被确认；
+    /// throttled 表示被 30 秒冷却挡下，HTTP 层应回 429 而不是 500。
     /// </summary>
-    public static (bool Ok, string Message) RequestFixPeers(AppLog? log, bool force, int connectedClients)
+    public static (bool Ok, string Message, bool Throttled) RequestFixPeers(AppLog? log, bool force, int connectedClients)
     {
+        var now = Environment.TickCount64;
+        var last = Interlocked.Read(ref _lastPeersRequestTicks);
+        if (last != 0 && now - last < PeersRequestCooldownMs)
+            return (false, CooldownMessage(), true);
+
+        // 先占位再动作：RunElevatedDetached 会一直挂到用户点完 UAC，
+        // 这期间如果只是「读 last、判断、再写」，并发请求会同时通过，照样弹出两个框。
+        var claimed = now == 0 ? 1 : now;
+        Interlocked.Exchange(ref _lastPeersRequestTicks, claimed);
+
         if (AdminElevation.IsElevated())
-            return FixPeersCore(log, allowPrompt: false, force: force, connectedClients: connectedClients);
+        {
+            var (ok, message) = FixPeersCore(log, allowPrompt: false, force: force, connectedClients: connectedClients);
+            if (!ok) Interlocked.CompareExchange(ref _lastPeersRequestTicks, last, claimed);
+            return (ok, message, false);
+        }
 
         var arguments = "--fix-peers" + (force ? " --force" : "") + $" --connected {connectedClients}";
-        var (started, message) = AdminElevation.RunElevatedDetached(arguments);
-        if (started) log?.Info("已请求管理员授权以修改设备数上限，等待桌面确认");
-        else log?.Warn("请求设备数上限授权失败：" + message);
-        return (started, message);
+        var (started, startMessage) = AdminElevation.RunElevatedDetached(arguments);
+        if (!started)
+        {
+            // 授权窗口根本没起来，等于没请求过，允许立刻重试。
+            Interlocked.CompareExchange(ref _lastPeersRequestTicks, last, claimed);
+            log?.Warn("请求设备数上限授权失败：" + startMessage);
+            return (false, startMessage, false);
+        }
+
+        log?.Info("已请求管理员授权以修改设备数上限，等待桌面确认");
+        // ok 只代表“UAC 已经弹出”，把这句话写进返回体，免得面板读成“已经改好”
+        return (true, "已请求管理员授权：请到这台电脑的桌面上点「是」；确认后设备上限才会生效", false);
     }
+
+    private static string CooldownMessage() =>
+        $"刚刚已经请求过一次管理员授权，请等 {PeersRequestCooldownMs / 1000} 秒后再试";
 
     /// <summary>
     /// 写 WifiMaxPeers 并重启 icssvc；没提权就拉起自己一次（会弹 UAC）。

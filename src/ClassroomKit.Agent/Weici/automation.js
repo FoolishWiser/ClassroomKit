@@ -410,16 +410,24 @@
     for (var t = 0; t < scan.length; t++) total += scan[t].words.length;
     log('已读取 ' + scan.length + ' 个单元 / ' + total + ' 个单词');
 
-    var flat = [], a = -1, b = -1;
+    var flat = [], a = -1, b = -1, bAny = -1;
     for (var i = 0; i < scan.length; i++) {
-      for (var j = 0; j < scan[i].words.length; j++) {
+      for (var k = 0; k < scan[i].words.length; k++) {
         var idx = flat.length;
-        flat.push({ u: scan[i], w: scan[i].words[j] });
-        // 首尾词各自取全书第一次出现，再比较先后；先找 to 才能报出“首尾颠倒”。
-        if (a < 0 && norm(scan[i].words[j]) === fromN) a = idx;
-        if (b < 0 && norm(scan[i].words[j]) === toN) b = idx;
+        flat.push({ u: scan[i], w: scan[i].words[k], p: k + 1 });
+        if (a < 0 && norm(scan[i].words[k]) === fromN) a = idx;
       }
     }
+    if (a >= 0) {
+      // 尾词取「首词之后」的第一次出现。同一个词（the/a 这类）在教材前面也出现过时，
+      // 直接取全书第一次出现会误判成“首尾颠倒”；全书第一次出现只用来报这个错。
+      for (var i = 0; i < flat.length; i++) {
+        if (norm(flat[i].w) !== toN) continue;
+        if (bAny < 0) bAny = i;
+        if (b < 0 && i >= a) { b = i; break; }
+      }
+    }
+    if (b < 0) b = bAny;
     var summary = scan.map(function (x) { return { name: x.unitName, count: x.words.length, first: x.words[0] || '', last: x.words[x.words.length - 1] || '' }; });
     if (a < 0 || b < 0) {
       return { ok: false, code: 'WORD_NOT_FOUND', missing: a < 0 ? from : to, units: summary, log: LOG };
@@ -430,8 +438,8 @@
     var firstU = picked[0].u, lastU = picked[picked.length - 1].u;
     var cross = String(firstU.unitId) !== String(lastU.unitId);
     // 单元内第几个词：用全局下标会跨单元一直累加，日志看起来像在别的单元。
-    var firstPos = firstU.words.indexOf(picked[0].w) + 1;
-    var lastPos = lastU.words.lastIndexOf(picked[picked.length - 1].w) + 1;
+    var firstPos = picked[0].p;
+    var lastPos = picked[picked.length - 1].p;
     log('\u533a\u95f4: ' + firstU.unitName + ' \u7b2c' + firstPos + ' \u4e2a\u8bcd \u2192 ' + lastU.unitName + ' \u7b2c' + lastPos + ' \u4e2a\u8bcd\uff0c\u5171 ' + words.length + ' \u8bcd' + (cross ? '\uff08\u8de8\u5355\u5143\uff09' : ''));
 
     // 扫描可能停在最后一个分类；选词前先切回首词所在分类，否则 openUnit 会落到别的单元。
@@ -496,7 +504,9 @@
     return {
       ok: true, code: started ? 'STARTED' : 'READY',
       unit: cross ? (firstU.unitName + ' ~ ' + lastU.unitName) : firstU.unitName,
-      unitId: firstU.unitId, cross: cross, count: words.length, words: words, bar: bar,
+      unitId: firstU.unitId, cross: cross, count: words.length,
+      firstPos: firstPos, lastPos: lastPos, fromWord: words[0], toWord: words[words.length - 1],
+      words: words, bar: bar,
       totalWords: total, units: summary,
       dialog: checked, setP: setP, setL: setL, started: started, hash: location.hash, log: LOG
     };

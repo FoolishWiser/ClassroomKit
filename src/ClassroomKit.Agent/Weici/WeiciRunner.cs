@@ -170,7 +170,7 @@ public sealed class WeiciRunner
 
     private static string Describe(string code, JsonElement root) => code switch
     {
-        "STARTED" => "已开始领读",
+        "STARTED" => DescribeStarted(root),
         "READY" => "已到领读设置页（试运行没有点开始）",
         "NEED_CREDENTIALS" => "维词登录页是空账号密码；请先在维词里登录一次",
         "LOGIN_FAILED" => "维词登录失败，请先在维词里手动登录",
@@ -200,6 +200,22 @@ public sealed class WeiciRunner
         "NO_APP" => "找不到或启动不了维词主程序",
         _ => ""
     };
+
+    /// <summary>把页面脚本算好的区间写进提示，老师才知道这次到底领了哪一段。</summary>
+    private static string DescribeStarted(JsonElement root)
+    {
+        var unit = root.TryGetProperty("unit", out var u) ? u.GetString() ?? "" : "";
+        var count = root.TryGetProperty("count", out var c) && c.TryGetInt32(out var n) ? n : 0;
+        if (unit.Length == 0 || count <= 0) return "已开始领读";
+
+        var cross = root.TryGetProperty("cross", out var cr) && cr.ValueKind == JsonValueKind.True;
+        if (cross) return $"已开始领读：{unit}（跨单元），共 {count} 词";
+
+        var firstPos = root.TryGetProperty("firstPos", out var fp) && fp.TryGetInt32(out var f) ? f : 0;
+        var lastPos = root.TryGetProperty("lastPos", out var lp) && lp.TryGetInt32(out var l) ? l : 0;
+        if (firstPos <= 0 || lastPos <= 0) return $"已开始领读：{unit}，共 {count} 词";
+        return $"已开始领读：{unit} 第 {firstPos} 个词 → 第 {lastPos} 个词，共 {count} 词";
+    }
 
     private WeiciResult? EnsureApp(WeiciConfig config, Action<string> log, CancellationToken ct)
     {

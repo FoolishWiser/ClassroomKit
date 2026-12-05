@@ -173,5 +173,23 @@ internal static class UpdateTests
             Eq<GitHubRelease?>(null, ReleaseFeed.ParseList("{}"), "对象不是数组应返回 null");
             Eq<ReleaseAsset?>(null, ReleaseFeed.PickInstaller(new GitHubRelease { Tag = "v1.0.0" }), "没有资产应返回 null");
         });
+
+        await Run("查 Release 候选地址：先带 v 的 tag，再裸版本；仓库地址不合法就不发请求", () =>
+        {
+            var urls = UpdateLookupUrls.Candidates("FoolishWiser/ClassroomKit", "v1.2.0");
+            Eq(2, urls.Count, "两个 tag");
+            Eq("https://api.github.com/repos/FoolishWiser/ClassroomKit/releases/tags/v1.2.0", urls[0].Url, "先试带 v 的 tag");
+            Eq("1.2.0", urls[1].Tag, "第二个 tag 去掉 v");
+            Eq(0, UpdateLookupUrls.Candidates("not-a-repo", "1.2.0").Count, "不是 owner/repo 时不发请求");
+            Eq(0, UpdateLookupUrls.Candidates("o/r", "").Count, "版本为空时不发请求");
+        });
+
+        await Run("查 Release 候选地址：拒绝非 owner/repo 与路径拼接", () =>
+        {
+            Eq(0, UpdateLookupUrls.Candidates("o/r/extra", "1.2.0").Count, "三段不发请求");
+            Eq(0, UpdateLookupUrls.Candidates("o/..", "1.2.0").Count, ".. 不发请求");
+            Eq(0, UpdateLookupUrls.Candidates("o/r?x=1", "1.2.0").Count, "查询串不发请求");
+            Eq(0, UpdateLookupUrls.Candidates("../r", "1.2.0").Count, "../ 不发请求");
+        });
     }
 }

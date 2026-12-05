@@ -421,8 +421,9 @@ public sealed class MainViewModel : ObservableObject, IDisposable
 
             RunAsync(() => Task.Run(() =>
             {
-                var (_, msg) = ClassroomKit.Agent.Commands.FixPeersCore(
-                    _rt.Log, allowPrompt: true, force: true, connectedClients: clients);
+                // 走统一入口：和 HTTP 共用 30 秒冷却，连点不会再弹第二个 UAC。
+                var (_, msg, _) = ClassroomKit.Agent.Commands.RequestFixPeers(
+                    _rt.Log, force: true, connectedClients: clients);
                 return msg;
             }));
         });
