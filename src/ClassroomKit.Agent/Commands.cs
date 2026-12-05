@@ -709,12 +709,31 @@ ClassroomKit.Agent {Version}
         if (AdminElevation.IsElevated())
             return FixPeersCore(log, allowPrompt: false, force: force, connectedClients: connectedClients);
 
+        // 面板和 HTTP 都能连点：每点一次就弹一次 UAC，用户很容易被同一类对话框淹掉。
+        // 30 秒内只受理一次，重复请求直接告诉调用方“刚请求过”，而不是再拉一个提权进程。
+        var now = Environment.TickCount64;
+        var last = Interlocked.Read(ref _lastPeersRequestTicks);
+        if (last != 0 && now - last < PeersRequestCooldownMs)
+            return (false, $"刚刚已经请求过一次管理员授权，请等 {PeersRequestCooldownMs / 1000} 秒后再试");
+
         var arguments = "--fix-peers" + (force ? " --force" : "") + $" --connected {connectedClients}";
         var (started, message) = AdminElevation.RunElevatedDetached(arguments);
-        if (started) log?.Info("已请求管理员授权以修改设备数上限，等待桌面确认");
-        else log?.Warn("请求设备数上限授权失败：" + message);
+        if (started)
+        {
+            Interlocked.Exchange(ref _lastPeersRequestTicks, now);
+            log?.Info("已请求管理员授权以修改设备数上限，等待桌面确认");
+            // ok 只代表“UAC 已经弹出”，把这句话写进返回体，免得面板读成“已经改好”
+            message = "已请求管理员授权，请在桌面确认；确认后设备上限才会生效";
+        }
+        else
+        {
+            log?.Warn("请求设备数上限授权失败：" + message);
+        }
         return (started, message);
     }
+
+    private const int PeersRequestCooldownMs = 30 * 1000;
+    private static long _lastPeersRequestTicks;
 
     /// <summary>
     /// 写 WifiMaxPeers 并重启 icssvc；没提权就拉起自己一次（会弹 UAC）。
