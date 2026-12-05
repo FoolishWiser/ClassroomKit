@@ -123,12 +123,14 @@ public sealed class ClassroomKitClient : IDisposable
         var body = await res.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
         if (!res.IsSuccessStatusCode)
         {
-            // 守护已经给了中文 message（如 429 冷却提示），优先显示它；只有拿不到才退回原始 body。
+            // 守护给了中文 message（如 429 冷却提示）就直接显示；拿不到 message 时保留状态码，
+            // 否则「错令牌」这类纯文本错误会丢掉 401，调用方和用户都看不出是哪里错了。
             var message = TryReadMessage(body);
             if (message is null)
             {
                 var detail = body.Length > 240 ? body[..240] + "…" : body;
-                message = string.IsNullOrWhiteSpace(detail) ? res.ReasonPhrase ?? "" : detail;
+                var text = string.IsNullOrWhiteSpace(detail) ? res.ReasonPhrase ?? "" : detail;
+                message = $"HTTP {(int)res.StatusCode}：{text}";
             }
             throw new ClassroomKitClientException((int)res.StatusCode, message);
         }
