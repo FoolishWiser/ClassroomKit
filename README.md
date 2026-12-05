@@ -2,7 +2,7 @@
 
 装在教室一体机上的小工具，替老师记住每天都会碰到的几件事：**下课后把板书存好**、**按科目归档、下一节课接着用**、**让学生手机连得上热点**、**在希沃白板和 ClassInX 打架时提醒一句**。GitHub 访问慢、静默升级、自检与诊断包也顺手处理。
 
-当前版本 **1.2.0**：界面与功能语义不变，把开机后一直白跑的开销压下来（工作集 −12%、私有内存 −22%、空闲 CPU −68%）。逐条变更见 [更新记录](docs/release-notes.md)。
+当前版本 **1.2.1**：1.2.0 的补丁版，只修查更新超时、维词跨区间提示与设备上限冷却；占用与功能语义不变（1.2.0 的工作集 −12%、私有内存 −22%、空闲 CPU −68% 照旧）。逐条变更见 [更新记录](docs/release-notes.md)。
 
 ![主界面](docs/img/ui-overview.png)
 
@@ -16,15 +16,15 @@
 
 预编译包在 [Releases](https://github.com/FoolishWiser/ClassroomKit/releases/latest)，1.1.0 起只发这两个文件，不再提供绿色 zip：
 
-- `ClassroomKit-1.2.0-x64.msi`（约 75 MB，唯一安装包，自带运行时，目标机不用装 .NET）
-- `ClassroomKit-1.2.0.cipx`（ClassIsland 2.1 插件，装进 ClassIsland，不是安装包）
+- `ClassroomKit-1.2.1-x64.msi`（约 75 MB，唯一安装包，自带运行时，目标机不用装 .NET）
+- `ClassroomKit-1.2.1.cipx`（ClassIsland 2.1 插件，装进 ClassIsland，不是安装包）
 
 **环境**：Windows 10 19041 及以上（一体机常见 19045）或 Windows 11，x64；安装需要管理员权限；上行网络走网线（上行是 Wi-Fi 时默认拒绝开热点，会把仅有的无线占掉）。
 
 ```text
-双击 ClassroomKit-1.2.0-x64.msi
-msiexec /i ClassroomKit-1.2.0-x64.msi /qn      :: 静默安装
-msiexec /x ClassroomKit-1.2.0-x64.msi /qn      :: 静默卸载
+双击 ClassroomKit-1.2.1-x64.msi
+msiexec /i ClassroomKit-1.2.1-x64.msi /qn      :: 静默安装
+msiexec /x ClassroomKit-1.2.1-x64.msi /qn      :: 静默卸载
 ```
 
 装完自动落地到 `C:\Program Files\ClassroomKit`、建配置目录、把热点设备上限放宽到 16 台、注册登录自启（带 `--tray`，只到托盘）与 SYSTEM 护航任务，并立刻拉起守护。完整 UI 安装和升级装完会打开主界面方便看教程；静默安装（`/qn` `/qb` `/qr`）和修复安装不弹窗。启动任务从 1.1.1 起用 XML 定义，装在带空格的 `Program Files` 下也能正确拉起。默认按「最高可用权限」启动：管理员账户直接提权，标准账户仍以普通权限运行。
