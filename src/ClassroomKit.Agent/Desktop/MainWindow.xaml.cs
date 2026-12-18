@@ -174,6 +174,14 @@ public partial class MainWindow : Window
         Hide();
     }
 
+    /// <summary>由托盘唤醒：切到「自检与日志」并启动一次现有只读自检。</summary>
+    public void BeginDiagnoseScan()
+    {
+        if (!Dispatcher.CheckAccess()) { Dispatcher.BeginInvoke(new Action(BeginDiagnoseScan)); return; }
+        _viewModel.PageKey = MainViewModel.PageDiagnose;
+        _viewModel.DiagnoseCommand.Execute(null);
+    }
+
     /// <summary>托盘「退出」/退出对话框走这里：真正关窗，不再缩回托盘。</summary>
     public void CloseForReal()
     {

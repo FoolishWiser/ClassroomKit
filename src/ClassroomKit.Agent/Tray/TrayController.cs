@@ -24,6 +24,7 @@ public sealed class TrayController : IDisposable
     private readonly Forms.ContextMenuStrip _menu;
     private readonly Forms.Timer _timer;
     private readonly Forms.ToolStripMenuItem _statusItem;
+    private readonly Forms.ToolStripMenuItem _feedbackItem;
     private readonly Forms.ToolStripMenuItem _pauseMenu;
     private readonly Forms.ToolStripMenuItem _resumeItem;
     private readonly Forms.ToolStripMenuItem _saveKeepOpen;
@@ -41,24 +42,30 @@ public sealed class TrayController : IDisposable
         OnExit = onExit;
 
         _statusItem = new Forms.ToolStripMenuItem("正在启动…") { Enabled = false };
-        _resumeItem = new Forms.ToolStripMenuItem("恢复守护", null, (_, _) => _runtime.ClearPause());
-        _pauseMenu = new Forms.ToolStripMenuItem("暂停守护");
-
-        _pauseMenu.DropDownItems.Add(new Forms.ToolStripMenuItem("30 分钟", null, (_, _) => _runtime.PauseFor(TimeSpan.FromMinutes(30))));
-        _pauseMenu.DropDownItems.Add(new Forms.ToolStripMenuItem("1 小时", null, (_, _) => _runtime.PauseFor(TimeSpan.FromHours(1))));
-        _pauseMenu.DropDownItems.Add(new Forms.ToolStripMenuItem("今天剩余时间", null, (_, _) =>
+        _feedbackItem = new Forms.ToolStripMenuItem { Enabled = false, Visible = false };
+        _resumeItem = new Forms.ToolStripMenuItem("恢复守护", null, (_, _) => ResumeGuard());
+        _pauseMenu = new Forms.ToolStripMenuItem("暂停守护…");
+        _pauseMenu.DropDownItems.Add(new Forms.ToolStripMenuItem("暂停 30 分钟", null, (_, _) => PauseGuard(TimeSpan.FromMinutes(30))));
+        _pauseMenu.DropDownItems.Add(new Forms.ToolStripMenuItem("暂停 1 小时", null, (_, _) => PauseGuard(TimeSpan.FromHours(1))));
+        _pauseMenu.DropDownItems.Add(new Forms.ToolStripMenuItem("暂停到今天结束", null, (_, _) =>
         {
             var midnight = DateTime.Today.AddDays(1);
-            _runtime.PauseFor(midnight - DateTime.Now);
+            PauseGuard(midnight - DateTime.Now);
         }));
 
         var menu = new Forms.ContextMenuStrip();
         _menu = menu;
+        // 1) 状态行 + 托盘自有反馈（气球被系统禁用时也能在菜单里看到最近结果）
         menu.Items.Add(_statusItem);
+        menu.Items.Add(_feedbackItem);
         menu.Items.Add(new Forms.ToolStripSeparator());
+
+        // 2) 核心操作
         menu.Items.Add(new Forms.ToolStripMenuItem("打开主界面", null, (_, _) => OpenMainWindow()));
         menu.Items.Add(_pauseMenu);
         menu.Items.Add(_resumeItem);
+
+        // 3) 保存板书（沿用原配置控制可见性，「保存并关闭」始终保留）
         var saveMenu = new Forms.ToolStripMenuItem("保存板书");
         saveMenu.DropDownItems.Add(new Forms.ToolStripMenuItem("保存并关闭 ClassInX", null, (_, _) => SaveClassInBoard(true, closeAfter: true)));
         _saveKeepOpen = new Forms.ToolStripMenuItem("保存，保留 ClassInX", null, (_, _) => SaveClassInBoard(true, closeAfter: false));
@@ -69,16 +76,24 @@ public sealed class TrayController : IDisposable
         saveMenu.DropDownItems.Add(new Forms.ToolStripSeparator());
         saveMenu.DropDownItems.Add(_savePreview);
         menu.Items.Add(saveMenu);
-        // 打开菜单前按当前配置收起多余动作（「保存并关闭」始终保留）
-        menu.Opening += (_, _) => ApplySaveMenuVisibility();
-        ApplySaveMenuVisibility();
-        menu.Items.Add(new Forms.ToolStripMenuItem("检查板书软件冲突", null, (_, _) => CheckConflict()));
-        menu.Items.Add(new Forms.ToolStripMenuItem("复制热点密码", null, (_, _) => CopyPassword()));
-        menu.Items.Add(new Forms.ToolStripMenuItem("查看日志", null, (_, _) => OpenFolder(Paths.LogDir)));
-        menu.Items.Add(new Forms.ToolStripMenuItem("检查更新…", null, (_, _) => CheckForUpdates()));
-        menu.Items.Add(new Forms.ToolStripMenuItem("强力卸载（BCU）", null, (_, _) => LaunchBcu()));
         menu.Items.Add(new Forms.ToolStripSeparator());
-        menu.Items.Add(new Forms.ToolStripMenuItem("退出", null, (_, _) => RequestExit()));
+
+        // 4) 维护区：自检只打开主界面触发只读扫描，不会从托盘静默提权或改热点/系统
+        menu.Items.Add(new Forms.ToolStripMenuItem("自检并修复…", null, (_, _) => OpenDiagnoseAndScan()));
+        var moreMenu = new Forms.ToolStripMenuItem("更多");
+        moreMenu.DropDownItems.Add(new Forms.ToolStripMenuItem("检查板书软件冲突", null, (_, _) => CheckConflict()));
+        moreMenu.DropDownItems.Add(new Forms.ToolStripMenuItem("复制热点密码", null, (_, _) => CopyPassword()));
+        menu.Items.Add(new Forms.ToolStripMenuItem("检查更新…", null, (_, _) => CheckForUpdates()));
+        menu.Items.Add(new Forms.ToolStripMenuItem("查看日志", null, (_, _) => OpenFolder(Paths.LogDir)));
+        menu.Items.Add(moreMenu);
+        menu.Items.Add(new Forms.ToolStripSeparator());
+
+        // 5) 危险项与退出
+        menu.Items.Add(new Forms.ToolStripMenuItem("强力卸载 ClassInX（BCU）…", null, (_, _) => LaunchBcu()));
+        menu.Items.Add(new Forms.ToolStripMenuItem("退出 ClassroomKit", null, (_, _) => RequestExit()));
+        // 打开菜单前按当前配置/暂停状态收起不适用动作（「保存并关闭」始终保留）
+        menu.Opening += (_, _) => { ApplySaveMenuVisibility(); Update(); };
+        ApplySaveMenuVisibility();
 
         _icon = new Forms.NotifyIcon
         {
@@ -105,6 +120,7 @@ public sealed class TrayController : IDisposable
     /// <summary>上一次写进菜单标题的文字：没变化就不重复赋值，省掉每 2 秒一次的重绘。</summary>
     private string _lastStatusText = "";
     private string _lastPauseText = "";
+    private string _lastResumeText = "";
     private bool _updateWarned;
 
     public Action OnExit { get; }
@@ -163,16 +179,23 @@ public sealed class TrayController : IDisposable
             }
 
             var paused = _runtime.IsPaused;
+            if (_resumeItem.Visible != paused) _resumeItem.Visible = paused;
+            if (_pauseMenu.Visible == paused) _pauseMenu.Visible = !paused;
             if (_resumeItem.Enabled != paused) _resumeItem.Enabled = paused;
             if (_pauseMenu.Enabled == paused) _pauseMenu.Enabled = !paused;
 
-            var pauseText = paused
-                ? $"暂停中（还剩 {_runtime.PauseRemaining?.TotalMinutes:F0} 分钟）"
-                : "暂停守护";
+            var remainingMin = Math.Max(1, (int)Math.Ceiling(_runtime.PauseRemaining?.TotalMinutes ?? 0));
+            var pauseText = paused ? "暂停守护（暂停中）" : "暂停守护…";
             if (!string.Equals(pauseText, _lastPauseText, StringComparison.Ordinal))
             {
                 _pauseMenu.Text = pauseText;
                 _lastPauseText = pauseText;
+            }
+            var resumeText = paused ? $"恢复守护（已暂停，还剩 {remainingMin} 分钟）" : "恢复守护";
+            if (!string.Equals(resumeText, _lastResumeText, StringComparison.Ordinal))
+            {
+                _resumeItem.Text = resumeText;
+                _lastResumeText = resumeText;
             }
         }
         catch (Exception ex)
@@ -219,12 +242,48 @@ public sealed class TrayController : IDisposable
         {
             var pass = _runtime.Config.Current.Hotspot.Passphrase;
             Forms.Clipboard.SetText(pass);
-            _icon.ShowBalloonTip(1500, "已复制", $"热点密码 {pass}", Forms.ToolTipIcon.Info);
+            ShowBalloon("已复制热点密码", "热点密码已复制到剪贴板", true);
         }
-        catch
+        catch (Exception ex)
         {
-            // 剪贴板被占用时忽略
+            _runtime.Log.Warn("复制热点密码失败：" + ex.Message);
+            ShowBalloon("复制热点密码失败", "剪贴板被别的程序占用或当前桌面不可用", false);
         }
+    }
+
+    private void PauseGuard(TimeSpan duration)
+    {
+        _runtime.PauseFor(duration);
+        SetFeedback("已暂停守护", "暂停期间不会自动修复热点；到点自动恢复，也可点「恢复守护」", true);
+        Update();
+    }
+
+    private void ResumeGuard()
+    {
+        _runtime.ClearPause();
+        SetFeedback("已恢复守护", "守护已恢复，按原策略继续巡检", true);
+        Update();
+    }
+
+    /// <summary>托盘「自检并修复…」：只打开主界面的自检页并启动现有只读自检；不静默提权或改系统。</summary>
+    private void OpenDiagnoseAndScan()
+    {
+        void Run()
+        {
+            try
+            {
+                Desktop.UiHost.ShowDiagnose();
+                ApplyFeedback("自检并修复", "已打开「自检与日志」并开始只读自检；需要修复的项目由页面提示，按需再点确认", true);
+            }
+            catch (Exception ex)
+            {
+                _runtime.Log.Warn("无法打开自检页：" + ex.Message);
+                ApplyFeedback("自检未启动", ex.Message, false);
+                try { _icon.ShowBalloonTip(3000, "无法打开自检", ex.Message, Forms.ToolTipIcon.Warning); } catch { }
+            }
+        }
+        if (_ui is not null) _ui.Post(_ => Run(), null);
+        else Run();
     }
 
     private void OpenFolder(string path)
@@ -357,17 +416,41 @@ public sealed class TrayController : IDisposable
         else Run();
     }
 
+    private void ApplyFeedback(string title, string text, bool ok)
+    {
+        try
+        {
+            var clean = (text ?? "").Replace("\r", " ").Replace("\n", " ").Trim();
+            if (clean.Length > 64) clean = clean[..64] + "…";
+            _feedbackItem.Text = $"{(ok ? "提示" : "注意")}：{title}｜{clean}";
+            _feedbackItem.Visible = true;
+        }
+        catch { }
+    }
+
+    /// <summary>托盘自有反馈：写进菜单顶部提示行；同时在系统允许时尝试一次气球。</summary>
+    private void SetFeedback(string title, string text, bool ok)
+    {
+        if (_ui is not null && SynchronizationContext.Current != _ui)
+        {
+            _ui.Post(_ => ApplyFeedback(title, text, ok), null);
+            return;
+        }
+        ApplyFeedback(title, text, ok);
+    }
+
     private void ShowBalloon(string title, string text, bool ok)
     {
         void Show()
         {
+            ApplyFeedback(title, text, ok);
             try
             {
                 _icon.ShowBalloonTip(3000, title, text, ok ? Forms.ToolTipIcon.Info : Forms.ToolTipIcon.Warning);
             }
             catch
             {
-                // 气泡被系统策略禁用时忽略
+                // 气泡被系统策略禁用时忽略；菜单顶部提示行仍保留结果
             }
         }
 

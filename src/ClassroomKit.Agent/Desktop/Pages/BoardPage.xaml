@@ -2,12 +2,17 @@
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         Foreground="{DynamicResource TextPrimary}" Background="Transparent">
-    <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+    <ScrollViewer PanningMode="VerticalOnly" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
         <StackPanel Margin="0,0,4,28">
             <StackPanel Style="{StaticResource PageHeader}">
                 <TextBlock Text="{Binding PageTitle}" Style="{StaticResource H1}" />
                 <TextBlock Text="{Binding PageSubtitle}" Style="{StaticResource Caption}" Margin="0,4,0,0" />
             </StackPanel>
+
+            <Border Style="{StaticResource InfoBar}" Background="{DynamicResource WarningSoft}" BorderBrush="{DynamicResource Warning}" Margin="0,0,0,12"
+                    Visibility="{Binding HasUnsavedLesson, Converter={StaticResource BoolVisibility}}">
+                <TextBlock Text="有未保存的课表/板书设置：点下方「保存课表与板书设置」后才会生效。" Style="{StaticResource Caption}" Foreground="{DynamicResource Warning}" />
+            </Border>
 
             <Border Style="{StaticResource Card}">
                 <StackPanel>
@@ -43,7 +48,9 @@
                              Tag="{}{科目}_{节次}_{日期}_{时间}" />
                     <TextBlock Text="占位符：{科目} {日期} {时间} {节次} {周几}。模板里必须显式写 {节次} 才会出现第几节；没写就不会自动补。"
                                Style="{StaticResource Caption}" Margin="0,4,0,0" TextWrapping="Wrap" />
-                    <Button Content="保存板书设置" Style="{StaticResource PrimaryButton}" Margin="0,18,0,0"
+                    <TextBlock Text="本页勾选与模板属于课表/板书设置：修改后点下方保存才生效；「立即保存板书」则立刻执行保存。"
+                               Style="{StaticResource Caption}" Margin="0,14,0,0" />
+                    <Button Content="保存课表与板书设置" Style="{StaticResource PrimaryButton}" Margin="0,8,0,0"
                             HorizontalAlignment="Left" Command="{Binding SaveLessonCommand}" />
                 </StackPanel>
             </Border>

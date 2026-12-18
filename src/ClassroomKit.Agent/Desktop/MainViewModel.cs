@@ -95,7 +95,7 @@ public sealed record DiagRow(string Title, string Status, string Detail, string 
 }
 
 /// <summary>桌面端唯一的 ViewModel：持有运行时引用，按秒拍快照；所有命令直接调 AgentRuntime，不走 HTTP。</summary>
-public sealed class MainViewModel : ObservableObject, IDisposable
+public sealed partial class MainViewModel : ObservableObject, IDisposable
 {
     public const string PageOverview = "overview";
     public const string PageHotspot = "hotspot";
@@ -104,6 +104,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
     public const string PageLab = "lab";
     public const string PageUpdate = "update";
     public const string PageDiagnose = "diagnose";
+    public const string PageOptimize = "optimize";
     public const string PageAdvanced = "advanced";
     public const string PageSettings = "settings";
     public const string PageAbout = "about";
@@ -262,6 +263,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
             new NavItem(PageLab, "维词", "\uE74C", "教学"),
             new NavItem(PageUpdate, "升级", "\uE895", "维护"),
             new NavItem(PageDiagnose, "自检与日志", "\uE9D9", "维护"),
+            new NavItem(PageOptimize, "优化", "\uE90F", "维护"),
             new NavItem(PageAdvanced, "高级", "\uE7EF", "维护"),
             new NavItem(PageSettings, "设置", "\uE713", "维护"),
             new NavItem(PageAbout, "关于", "\uE946", "维护")
@@ -508,6 +510,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         OpenNoticesCommand = new RelayCommand(() =>
             ShellExec.Open(Path.Combine(AppContext.BaseDirectory, "licenses", "THIRD-PARTY-NOTICES.md")));
 
+        InitializeOptimize();
         LoadEditFields();
         _toastTimer = new DispatcherTimer(DispatcherPriority.Background, Dispatcher.CurrentDispatcher)
         {
@@ -520,6 +523,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         _timer.Stop();
         _timer.Start();
         _ = RefreshAsync(true);
+        if (_pageKey == PageOptimize) _ = RefreshOptimizeAsync();
     }
 
     /// <summary>界面隐藏/最小化后停表，别在后台白跑 WMI。</summary>
@@ -560,6 +564,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
                 RaiseOnboardingEntry();
             }
             if (value == PageAbout) _ = RefreshStarsAsync(false);
+            if (value == PageOptimize) _ = RefreshOptimizeAsync();
             if (value is PageLesson or PageBoard) _ = RefreshBoardLibraryAsync();
             SchedulePageSave(value);
         }
@@ -602,10 +607,11 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         PageLesson => "课表、自动保存与生效科目",
         PageBoard => "保存、科目文件夹、续用提示与清屏",
         PageLab => "跨分类自动领读与运行日志",
-        PageUpdate => "版本、安装包与 ClassIsland 插件",
+        PageUpdate => "版本、安装包、插件与自动升级设置",
         PageDiagnose => "一键体检与实时日志",
+        PageOptimize => "显卡驱动、WPS 状态与当前用户右键菜单（只读检测，可刷新）",
         PageAdvanced => "按科目记住老师习惯，冲突时自动让路",
-        PageSettings => "界面、托盘、升级与护航",
+        PageSettings => "界面外观与托盘菜单（保存生效）；插件入口与加速护航在下方",
         PageAbout => "版本、开源仓库与更新记录",
         _ => ""
     };
@@ -954,14 +960,46 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         _ => DirtyAdvanced
     };
 
+    public bool HasUnsavedChanges => _dirtyGroups.Count > 0;
+    public bool HasUnsavedHotspot => IsDirty(DirtyHotspot);
+    public bool HasUnsavedLesson => IsDirty(DirtyLesson);
+    public bool HasUnsavedWeici => IsDirty(DirtyWeici);
+    public bool HasUnsavedUi => IsDirty(DirtyUi);
+    public bool HasUnsavedUpdate => IsDirty(DirtyUpdate);
+    public bool HasUnsavedTray => IsDirty(DirtyTray);
+    public bool HasUnsavedAdvanced => IsDirty(DirtyAdvanced);
+
+    /// <summary>所有编辑面板共用的未保存提示：保存后立即消失，失败保留。</summary>
+    public string UnsavedChangesText
+    {
+        get
+        {
+            var names = new List<string>();
+            void Add(string group, string name) { if (_dirtyGroups.Contains(group)) names.Add(name); }
+            Add(DirtyHotspot, "热点与网络"); Add(DirtyLesson, "课表与板书"); Add(DirtyWeici, "维词");
+            Add(DirtyUi, "界面"); Add(DirtyUpdate, "升级"); Add(DirtyTray, "托盘菜单"); Add(DirtyAdvanced, "高级/习惯");
+            return names.Count == 0 ? "" : "有未保存的修改：" + string.Join("、", names);
+        }
+    }
+
+    private void RaiseDirtyState()
+    {
+        Raise(nameof(HasUnsavedChanges)); Raise(nameof(UnsavedChangesText));
+        Raise(nameof(HasUnsavedHotspot)); Raise(nameof(HasUnsavedLesson)); Raise(nameof(HasUnsavedWeici));
+        Raise(nameof(HasUnsavedUi)); Raise(nameof(HasUnsavedUpdate)); Raise(nameof(HasUnsavedTray)); Raise(nameof(HasUnsavedAdvanced));
+    }
+
     private void MarkDirty(string group)
     {
         if (_loadingEdits) return;
-        _dirtyGroups.Add(group);
+        if (_dirtyGroups.Add(group)) RaiseDirtyState();
     }
 
     private bool IsDirty(string group) => _dirtyGroups.Contains(group);
-    private void ClearDirty(string group) => _dirtyGroups.Remove(group);
+    private void ClearDirty(string group)
+    {
+        if (_dirtyGroups.Remove(group)) RaiseDirtyState();
+    }
 
     private async Task RefreshAsync(bool force)
     {
@@ -1280,7 +1318,12 @@ public sealed class MainViewModel : ObservableObject, IDisposable
 
     private async Task SaveLessonAsync()
     {
-        var nameTemplate = string.IsNullOrWhiteSpace(EditNameTemplate) ? BoardFileName.DefaultTemplate : EditNameTemplate.Trim();
+        var template = SettingsSaveRules.NormalizeNameTemplate(EditNameTemplate);
+        if (!template.Ok)
+        {
+            SaveRejected("课表与板书设置", template.Error);
+            return;
+        }
         var subjects = LessonSubjects.Normalize(_editSubjects);
         var skipBreaks = LessonSubjects.Normalize(SplitProcessList(EditSkipBreakNames));
         try
@@ -1291,7 +1334,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
                 c.Lesson.OnlyWhenClassInBoard = EditOnlyWhenClassInBoard;
                 c.Lesson.SaveContinuous = EditLessonSaveContinuous;
                 c.BoardSave.NameWithLesson = EditNameWithLesson;
-                c.BoardSave.NameTemplate = nameTemplate;
+                c.BoardSave.NameTemplate = template.Value;
                 c.BoardSave.IncludeLessonInName = EditIncludeLessonInName;
                 c.BoardSave.SubjectFolders = EditSubjectFolders;
                 c.BoardSave.ClearAfterSave = EditClearAfterSave;
@@ -1310,7 +1353,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
             return;
         }
         ClearDirty(DirtyLesson);
-        Toast("课表与板书设置已保存");
+        Toast(SettingsSaveFeedback.Saved("课表与板书设置"));
         _ = RefreshAsync(true);
     }
 
@@ -1339,14 +1382,19 @@ public sealed class MainViewModel : ObservableObject, IDisposable
 
     private async Task SaveUpdateAsync()
     {
-        var window = EditInstallWindow ?? "";
+        var window = SettingsSaveRules.NormalizeInstallWindow(EditInstallWindow);
+        if (!window.Ok)
+        {
+            SaveRejected("升级设置", window.Error);
+            return;
+        }
         try
         {
             await _rt.Config.MutateAsync(c =>
             {
                 c.Update.AutoInstall = EditAutoInstall;
                 c.Update.CheckOnBoot = EditCheckOnBoot;
-                c.Update.InstallWindow = window;
+                c.Update.InstallWindow = window.Value;
                 c.Update.UpdatePlugin = EditUpdatePlugin;
             });
         }
@@ -1356,7 +1404,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
             return;
         }
         ClearDirty(DirtyUpdate);
-        Toast("升级设置已保存");
+        Toast(SettingsSaveFeedback.Saved("升级设置"));
         _ = RefreshAsync(true);
     }
 
@@ -1421,7 +1469,14 @@ public sealed class MainViewModel : ObservableObject, IDisposable
     private void SaveFailed(Exception ex)
     {
         _rt.Log.Error("保存设置失败：" + ex);
-        Toast("保存失败：" + ex.Message, error: true);
+        Toast(SettingsSaveFeedback.Failed(ex.Message), error: true);
+    }
+
+    /// <summary>校验失败：保留未保存状态和输入，不落盘、不提示成功。</summary>
+    private void SaveRejected(string area, string reason)
+    {
+        _rt.Log.Warn($"保存{area}失败：{reason}");
+        Toast(SettingsSaveFeedback.Failed(reason), error: true);
     }
 
     /// <summary>忽略列表：换行、逗号、分号都当分隔符，去掉空白与重复。</summary>
@@ -1686,6 +1741,14 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         {
             Diagnosing = false;
         }
+    }
+
+    /// <summary>托盘「自检并修复…」：切到自检页并触发一次现有只读自检。</summary>
+    public void BeginDiagnoseScan()
+    {
+        if (!_dispatcher.CheckAccess()) { _dispatcher.BeginInvoke(new Action(BeginDiagnoseScan)); return; }
+        PageKey = PageDiagnose;
+        DiagnoseCommand.Execute(null);
     }
 
     private void SetOnboardingStep(int step, bool persist = true)

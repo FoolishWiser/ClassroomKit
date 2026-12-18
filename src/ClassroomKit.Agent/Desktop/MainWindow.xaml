@@ -90,6 +90,7 @@
                     </Grid.RowDefinitions>
 
                     <ListBox Grid.Row="0" Style="{StaticResource NavList}" Margin="0,8,0,0"
+                             ScrollViewer.PanningMode="VerticalOnly"
                              ItemsSource="{Binding PagesView}" SelectedValuePath="Key"
                              SelectedValue="{Binding PageKey, Mode=TwoWay}">
                         <ListBox.GroupStyle>
@@ -138,6 +139,12 @@
                                            Foreground="{DynamicResource TextMuted}" VerticalAlignment="Center" />
                             </StackPanel>
                         </Button>
+                        <Border Background="{DynamicResource WarningSoft}" BorderBrush="{DynamicResource Warning}" BorderThickness="1"
+                                CornerRadius="6" Padding="8,6" Margin="0,8,0,0"
+                                Visibility="{Binding HasUnsavedChanges, Converter={StaticResource BoolVisibility}}">
+                            <TextBlock Text="{Binding UnsavedChangesText}" Style="{StaticResource Caption}"
+                                       Foreground="{DynamicResource Warning}" />
+                        </Border>
                         <TextBlock Text="{Binding VersionText}" Style="{StaticResource Caption}" Margin="10,8,0,0" />
                     </StackPanel>
                 </Grid>
@@ -151,6 +158,7 @@
                 <pages:LabPage Visibility="{Binding PageKey, Converter={StaticResource PageVisibility}, ConverterParameter=lab}" />
                 <pages:UpdatePage Visibility="{Binding PageKey, Converter={StaticResource PageVisibility}, ConverterParameter=update}" />
                 <pages:DiagnosePage Visibility="{Binding PageKey, Converter={StaticResource PageVisibility}, ConverterParameter=diagnose}" />
+                <pages:OptimizePage Visibility="{Binding PageKey, Converter={StaticResource PageVisibility}, ConverterParameter=optimize}" />
                 <pages:AdvancedPage Visibility="{Binding PageKey, Converter={StaticResource PageVisibility}, ConverterParameter=advanced}" />
                 <pages:SettingsPage Visibility="{Binding PageKey, Converter={StaticResource PageVisibility}, ConverterParameter=settings}" />
                 <pages:AboutPage Visibility="{Binding PageKey, Converter={StaticResource PageVisibility}, ConverterParameter=about}" />

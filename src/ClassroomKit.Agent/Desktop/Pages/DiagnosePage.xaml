@@ -72,7 +72,7 @@
 
             <Grid Grid.Column="0">
             <Border Style="{StaticResource CardTight}" Padding="0">
-                <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Padding="16,6">
+                <ScrollViewer PanningMode="VerticalOnly" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Padding="16,6">
                     <ItemsControl ItemsSource="{Binding DiagnoseRows}">
                         <ItemsControl.ItemTemplate>
                             <DataTemplate>
@@ -144,7 +144,7 @@
                     <Border Grid.Row="1" BorderBrush="{DynamicResource Stroke}" BorderThickness="0,1,0,0">
                         <ListBox x:Name="LogList" ItemsSource="{Binding LogEntries}" Style="{StaticResource PlainList}"
                                  Background="Transparent" BorderThickness="0" Padding="10,6"
-                                 ScrollViewer.HorizontalScrollBarVisibility="Disabled">
+                                 ScrollViewer.PanningMode="VerticalOnly" ScrollViewer.HorizontalScrollBarVisibility="Disabled">
                             <ListBox.ItemTemplate>
                                 <DataTemplate>
                                     <Grid Margin="0,1">

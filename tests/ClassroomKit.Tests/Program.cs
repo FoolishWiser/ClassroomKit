@@ -97,6 +97,10 @@ internal static class Program
         await PluginTests.RunAsync();
 
         Console.WriteLine();
+        Console.WriteLine("[优化页、右键菜单账本与保存规则]");
+        await OptimizeTests.RunAsync();
+
+        Console.WriteLine();
         Console.WriteLine("[HTTP API]");
         await ApiTestsAsync();
 

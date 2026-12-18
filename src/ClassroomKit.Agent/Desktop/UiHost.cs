@@ -201,6 +201,20 @@ internal static class UiHost
         _window.Topmost = false;
     }
 
+    /// <summary>托盘「自检并修复…」：打开主界面后切到自检页并触发一次现有只读扫描。</summary>
+    public static void ShowDiagnose()
+    {
+        var app = _app;
+        if (app is null || _runtime is null) return;
+        if (!app.Dispatcher.CheckAccess())
+        {
+            app.Dispatcher.BeginInvoke(new Action(ShowDiagnose));
+            return;
+        }
+        Show();
+        _window?.BeginDiagnoseScan();
+    }
+
     private static void ClosedHook(MainWindow window) => window.Closed += (_, _) => _window = null;
 
     public static void ApplyThemeFromConfig()

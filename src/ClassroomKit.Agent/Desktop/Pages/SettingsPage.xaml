@@ -2,7 +2,7 @@
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         Foreground="{DynamicResource TextPrimary}" Background="Transparent">
-    <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+    <ScrollViewer PanningMode="VerticalOnly" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
         <StackPanel Margin="0,0,4,28">
             <StackPanel Style="{StaticResource PageHeader}">
                 <TextBlock Text="{Binding PageTitle}" Style="{StaticResource H1}" />
@@ -13,8 +13,10 @@
                 <StackPanel>
                     <Border Style="{StaticResource SettingsRow}" MinHeight="0" Padding="20,16">
                         <StackPanel>
-                            <TextBlock Text="界面" Style="{StaticResource H2}" />
-                            <TextBlock Text="窗口关闭、启动方式与外观主题。" Style="{StaticResource Caption}" Margin="0,4,0,0" />
+                            <TextBlock Text="界面与窗口" Style="{StaticResource H2}" />
+                            <TextBlock Text="关闭窗口时是否驻留托盘、启动方式与外观主题；本组修改后点「保存界面设置」生效。" Style="{StaticResource Caption}" Margin="0,4,0,0" />
+                            <TextBlock Text="有未保存的界面修改。" Style="{StaticResource Caption}" Foreground="{DynamicResource Warning}" Margin="0,6,0,0"
+                                       Visibility="{Binding HasUnsavedUi, Converter={StaticResource BoolVisibility}}" />
                         </StackPanel>
                     </Border>
                     <Border Style="{StaticResource SettingsRow}" Padding="20,8,20,12">
@@ -49,9 +51,11 @@
                 <StackPanel>
                     <Border Style="{StaticResource SettingsRow}" MinHeight="0" Padding="20,16">
                         <StackPanel>
-                            <TextBlock Text="托盘菜单" Style="{StaticResource H2}" />
-                            <TextBlock Text="「保存并关闭 ClassInX」始终保留，其余动作默认收起，按需要打开。"
+                            <TextBlock Text="托盘菜单显示项" Style="{StaticResource H2}" />
+                            <TextBlock Text="「保存并关闭 ClassInX」始终保留，其余动作默认收起、按需要打开；本组修改后点「保存托盘菜单」生效。"
                                        Style="{StaticResource Caption}" Margin="0,4,0,0" TextWrapping="Wrap" />
+                            <TextBlock Text="有未保存的托盘菜单修改。" Style="{StaticResource Caption}" Foreground="{DynamicResource Warning}" Margin="0,6,0,0"
+                                       Visibility="{Binding HasUnsavedTray, Converter={StaticResource BoolVisibility}}" />
                         </StackPanel>
                     </Border>
                     <Border Style="{StaticResource SettingsRow}" Padding="20,8,20,12">
@@ -78,6 +82,7 @@
                     </Grid.ColumnDefinitions>
                     <StackPanel>
                         <TextBlock Text="ClassIsland 插件" Style="{StaticResource H2}" />
+                        <TextBlock Text="这里只读状态；插件安装与升级请到「升级」页操作。" Style="{StaticResource Caption}" Margin="0,4,0,0" />
                         <TextBlock Text="{Binding UpdatePluginText}" Style="{StaticResource Secondary}" Margin="0,8,0,0" TextWrapping="Wrap" />
                         <TextBlock Text="{Binding UpdatePluginError}" Style="{StaticResource Caption}" Margin="0,4,0,0"
                                    Foreground="{DynamicResource Danger}" TextWrapping="Wrap" />

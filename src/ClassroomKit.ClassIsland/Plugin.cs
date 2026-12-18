@@ -27,7 +27,7 @@ public class ClassroomKitPlugin : PluginBase
         services.AddSingleton(lessonBridge);
         lessonBridge.Start();
 
-        services.AddNotificationProvider<BoardAutoSaveNotifier>();
+        // 自动保存倒计时改由 Agent 进程自绘置顶弹窗显示；BoardAutoSaveNotifier 保留兼容但不再注册。
         services.AddSettingsPage<HotspotSettingsPage>();
         services.AddComponent<HotspotComponent>();
         services.AddAction<StartHotspotAction>();

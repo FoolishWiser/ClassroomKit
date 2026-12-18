@@ -83,6 +83,7 @@ public sealed class AgentRuntime : IDisposable
         Lesson = new LessonRuntime(Log, () => Config.Current.Lesson, Paths.LessonStatePath);
         Lesson.AvailableSubjects = () => Subjects.Current;
         AutoSave = new BoardAutoSaveTracker(() => Config.Current, log: Log);
+        ContextMenu = Optimize.RegistryContextMenuStore.CreateManager();
 
         ConflictWatcher = new ConflictWatcher(Log, () => Config.Current.Conflict,
             () => Config.Current.Habits,
@@ -137,6 +138,9 @@ public sealed class AgentRuntime : IDisposable
 
     /// <summary>课后自动保存状态机（1.0.0 起）。</summary>
     public BoardAutoSaveTracker AutoSave { get; }
+
+    /// <summary>优化页的系统右键菜单管理（独立账本，不写 AppConfig）。</summary>
+    public ClassroomKit.Core.ContextMenu.ContextMenuManager ContextMenu { get; }
 
     /// <summary>面板/接口请求预览冲突窗时触发（由托盘层弹到 UI 线程）。</summary>
     public Action? PreviewConflictRequested { get; set; }
