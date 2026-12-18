@@ -2,7 +2,7 @@
 
 装在教室一体机上的小工具，替老师记住每天都会碰到的几件事：**下课后把板书存好**、**按科目归档、下一节课接着用**、**让学生手机连得上热点**、**在希沃白板和 ClassInX 打架时提醒一句**。GitHub 访问慢、静默升级、自检与诊断包也顺手处理。
 
-当前版本 **1.3.0**：新增只读「优化」页（系统状态、官方更新入口与当前用户右键菜单管理），统一设置保存校验与反馈，自动保存倒计时改由 ClassroomKit 自绘弹窗显示，托盘新增「自检并修复」入口，并补全触屏纵向滑动。配置 schema 仍为 10，CLI 与插件协议保持兼容，逐条变更见 [更新记录](docs/release-notes.md)。
+当前版本 **1.3.0**（含同版本触屏输入补充）：新增只读「优化」页（系统状态、官方更新入口与当前用户右键菜单管理），统一设置保存校验与反馈，自动保存倒计时改由 ClassroomKit 自绘弹窗显示，托盘新增「自检并修复」入口，并补全触屏纵向滑动；维词页四个可编辑字段补充触控轻点聚焦，并提供「打开系统屏幕键盘」入口。配置 schema 仍为 10，CLI 与插件协议保持兼容，逐条变更见 [更新记录](docs/release-notes.md)。
 
 ![主界面](docs/img/ui-overview.png)
 
@@ -89,7 +89,7 @@ msiexec /x ClassroomKit-1.3.0-x64.msi /qn      :: 静默卸载
 代码结构：`Core` 纯逻辑（Linux 可单测）、`Agent` WPF 桌面与 WinRT 热点、`ClassIsland` 插件；测试零依赖。
 
 ```text
-dotnet run --project tests/ClassroomKit.Tests -c Release   # 254 项
+dotnet run --project tests/ClassroomKit.Tests -c Release   # 291 项
 powershell -File scripts/build.ps1                        # 打包到 dist\：单文件 exe + scripts + licenses
 powershell -File scripts/build-msi.ps1                    # 打 MSI（WiX，自动扫描 dist）
 powershell -File scripts/bench.ps1                        # 占用测量 → dist/bench-*.json

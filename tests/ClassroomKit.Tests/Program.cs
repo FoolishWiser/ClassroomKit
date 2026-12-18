@@ -101,6 +101,10 @@ internal static class Program
         await OptimizeTests.RunAsync();
 
         Console.WriteLine();
+        Console.WriteLine("[触屏焦点补助与系统屏幕键盘入口]");
+        await TouchKeyboardTests.RunAsync();
+
+        Console.WriteLine();
         Console.WriteLine("[HTTP API]");
         await ApiTestsAsync();
 
