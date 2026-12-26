@@ -105,6 +105,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     public const string PageUpdate = "update";
     public const string PageDiagnose = "diagnose";
     public const string PageOptimize = "optimize";
+    public const string PageContextMenu = "context-menu";
     public const string PageAdvanced = "advanced";
     public const string PageSettings = "settings";
     public const string PageAbout = "about";
@@ -264,6 +265,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
             new NavItem(PageUpdate, "升级", "\uE895", "维护"),
             new NavItem(PageDiagnose, "自检与日志", "\uE9D9", "维护"),
             new NavItem(PageOptimize, "优化", "\uE90F", "维护"),
+            new NavItem(PageContextMenu, "右键菜单", "\uE8A7", "维护"),
             new NavItem(PageAdvanced, "高级", "\uE7EF", "维护"),
             new NavItem(PageSettings, "设置", "\uE713", "维护"),
             new NavItem(PageAbout, "关于", "\uE946", "维护")
@@ -509,8 +511,11 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
             ShellExec.Open(Path.Combine(AppContext.BaseDirectory, "licenses", "HarmonyOS-Sans-LICENSE.txt")));
         OpenNoticesCommand = new RelayCommand(() =>
             ShellExec.Open(Path.Combine(AppContext.BaseDirectory, "licenses", "THIRD-PARTY-NOTICES.md")));
+        OpenLicenseCommand = new RelayCommand(() =>
+            ShellExec.Open(Path.Combine(AppContext.BaseDirectory, "licenses", "LICENSE")));
 
         InitializeOptimize();
+        InitializeContextMenu();
         LoadEditFields();
         _toastTimer = new DispatcherTimer(DispatcherPriority.Background, Dispatcher.CurrentDispatcher)
         {
@@ -524,6 +529,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         _timer.Start();
         _ = RefreshAsync(true);
         if (_pageKey == PageOptimize) _ = RefreshOptimizeAsync();
+        if (_pageKey == PageContextMenu) _ = RefreshContextMenuAsync();
     }
 
     /// <summary>界面隐藏/最小化后停表，别在后台白跑 WMI。</summary>
@@ -565,6 +571,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
             }
             if (value == PageAbout) _ = RefreshStarsAsync(false);
             if (value == PageOptimize) _ = RefreshOptimizeAsync();
+            if (value == PageContextMenu) _ = RefreshContextMenuAsync();
             if (value is PageLesson or PageBoard) _ = RefreshBoardLibraryAsync();
             SchedulePageSave(value);
         }
@@ -609,7 +616,8 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         PageLab => "跨分类自动领读与运行日志",
         PageUpdate => "版本、安装包、插件与自动升级设置",
         PageDiagnose => "一键体检与实时日志",
-        PageOptimize => "显卡驱动、WPS 状态与当前用户右键菜单（只读检测，可刷新）",
+        PageOptimize => "显卡驱动与 WPS 状态（只读检测，可刷新）",
+        PageContextMenu => "盘点系统右键菜单；只对当前用户经典直接动词安全隐藏/恢复，账本可追溯",
         PageAdvanced => "按科目记住老师习惯，冲突时自动让路",
         PageSettings => "界面外观与托盘菜单（保存生效）；插件入口与加速护航在下方",
         PageAbout => "版本、开源仓库与更新记录",
@@ -677,6 +685,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     public RelayCommand OpenUpdatePageCommand { get; }
     public RelayCommand OpenFontLicenseCommand { get; }
     public RelayCommand OpenNoticesCommand { get; }
+    public RelayCommand OpenLicenseCommand { get; }
 
     public ObservableCollection<DiagRow> DiagnoseRows { get; } = new();
     public bool DiagnoseEmpty => DiagnoseRows.Count == 0;

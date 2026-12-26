@@ -1,6 +1,17 @@
 # 第三方组件与许可
 
-ClassroomKit 本体以 MIT 许可开源（见 [LICENSE](LICENSE)）。下面列出随安装包一起分发的第三方资源，以及它们的许可与来源。
+ClassroomKit 本体自 1.4.0 起以 **GNU General Public License v3.0 only（GPL-3.0-only）** 开源，版权归 Copyright © 2026 FoolishWiser 及 ClassroomKit 贡献者所有；许可全文见 [LICENSE](LICENSE)。1.4.0 之前的版本仍按各自随附的 MIT 许可分发，已经授予的许可不因本次变更而撤销。
+
+ClassroomKit 是自由软件：你可以再分发和／或修改它，但须遵守 GPL-3.0-only；本软件不提供任何担保，包括适销性或特定用途适用性的默示担保。对应源码由本仓库的发行标签提供：<https://github.com/FoolishWiser/ClassroomKit>。
+
+## 右键菜单管理的设计与规则来源
+
+- 项目：**ContextMenuManager**（Windows 右键菜单管理工具），作者 BluePointLilac 及贡献者；<https://github.com/BluePointLilac/ContextMenuManager>。
+- 参考版本：提交 `55507155dd8e49c7ab4606da97f2af192d590dfe`（2024-05-05）；上游以 GPL-3.0 发布。
+- 使用与修改说明：ClassroomKit 参考了其菜单场景、注册表位置的领域知识及可逆开关规则，在现有 .NET 8/WPF 架构中重新实现了检测、界面、账本与受控写入，没有引入其 .NET Framework/WinForms 程序集作为运行时依赖。对直接改写自上游的受版权保护代码，源文件会保留来源说明并标注 ClassroomKit 的修改；这些部分与整个发布版一并以 GPL-3.0-only 提供。上游项目不为此修改版提供担保或认可。
+- 对应源码：本仓库的 `v1.4.0` 标签及其发行资产对应同一份源码；上游对应源码为上述公开仓库及提交。
+
+以下列出随安装包一起分发的其他第三方资源及其许可与来源；它们不因 ClassroomKit 改为 GPL-3.0-only 而改变许可。
 
 ## HarmonyOS Sans 字体
 

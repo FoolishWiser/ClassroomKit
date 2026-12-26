@@ -8,12 +8,12 @@
 -->
 <Project>
   <PropertyGroup>
-    <Version>1.3.0</Version>
+    <Version>1.4.0</Version>
     <AssemblyVersion>$(Version.Split('-')[0]).0</AssemblyVersion>
     <FileVersion>$(Version.Split('-')[0]).0</FileVersion>
     <Product>ClassroomKit</Product>
     <Company>ClassroomKit</Company>
     <Authors>ClassroomKit</Authors>
-    <Copyright>Copyright © 2026 ClassroomKit</Copyright>
+    <Copyright>Copyright © 2026 FoolishWiser and contributors</Copyright>
   </PropertyGroup>
 </Project>
